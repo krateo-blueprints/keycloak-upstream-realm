@@ -1,0 +1,152 @@
+{{- $v := include "ur.values" . | fromYaml }}
+{{- include "ur.check" . }}
+{{- $fullPath := ternary "true" "false" (eq (toString $v.groupsFullPath) "true") }}
+{{- range $c := include "ur.clients" . | fromJsonArray }}
+---
+apiVersion: {{ $v.resourceGroup }}/v1
+kind: KeycloakClient
+metadata:
+  name: {{ $c.obj }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+    keycloak-upstream-realm.krateo.io/downstream: {{ $c.downstream | quote }}
+  annotations:
+    {{- include "ur.deletionPolicy" $ | nindent 4 }}
+spec:
+  {{- include "ur.configurationRef" $ | nindent 2 }}
+  realm: {{ $v.realm.name | quote }}
+  clientId: {{ $c.clientId | quote }}
+  enabled: true
+  redirectUris:
+    {{- toYaml $c.redirectUris | nindent 4 }}
+  {{- if eq $c.protocol "oidc" }}
+  # The downstream realm's OIDC identity provider: authorization code flow with a client secret and nothing else.
+  protocol: openid-connect
+  publicClient: false
+  clientAuthenticatorType: client-secret
+  standardFlowEnabled: true
+  implicitFlowEnabled: false
+  directAccessGrantsEnabled: false
+  serviceAccountsEnabled: false
+  clientSecretRef:
+    name: {{ $c.secretName | quote }}
+    key: {{ $c.secretKey | quote }}
+  {{- with $c.backchannelLogoutUrl }}
+  attributes:
+    backchannel.logout.url: {{ . | quote }}
+    backchannel.logout.session.required: "true"
+    backchannel.logout.revoke.offline.tokens: "false"
+  {{- end }}
+  protocolMappers:
+    - name: groups
+      protocol: openid-connect
+      protocolMapper: oidc-group-membership-mapper
+      consentRequired: false
+      config:
+        claim.name: {{ $c.groupsClaim | quote }}
+        full.path: {{ $fullPath | quote }}
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+    {{- range $m := list (list "email" "email" "email") (list "given-name" "firstName" "given_name") (list "family-name" "lastName" "family_name") }}
+    - name: {{ index $m 0 }}
+      protocol: openid-connect
+      protocolMapper: oidc-usermodel-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: {{ index $m 1 }}
+        claim.name: {{ index $m 2 }}
+        jsonType.label: String
+        id.token.claim: "true"
+        access.token.claim: "true"
+        userinfo.token.claim: "true"
+    {{- end }}
+  {{- else }}
+  # The downstream realm's SAML identity provider: its entity id is the client id, its broker endpoint the redirect.
+  # What the KOG demo proved: POST binding, the assertion's envelope signed (RSA_SHA256), an AuthnStatement with a SessionIndex.
+  protocol: saml
+  frontchannelLogout: false
+  attributes:
+    saml_assertion_consumer_url_post: {{ $c.acsUrl | quote }}
+    {{- with $c.sloUrl }}
+    saml_single_logout_service_url_post: {{ . | quote }}
+    {{- end }}
+    saml.force.post.binding: "true"
+    saml.server.signature: "true"
+    saml.authnstatement: "true"
+    saml.assertion.signature: "false"
+    saml.signature.algorithm: RSA_SHA256
+    saml.client.signature: "false"
+    saml_name_id_format: {{ $c.nameIdFormat | quote }}
+    saml_force_name_id_format: "true"
+  protocolMappers:
+    - name: groups
+      protocol: saml
+      protocolMapper: saml-group-membership-mapper
+      consentRequired: false
+      config:
+        attribute.name: {{ $c.groupsAttribute | quote }}
+        attribute.nameformat: Basic
+        friendly.name: {{ $c.groupsAttribute | quote }}
+        full.path: {{ $fullPath | quote }}
+        single: "false"
+    {{- range $a := list "email" "firstName" "lastName" }}
+    - name: {{ $a }}
+      protocol: saml
+      protocolMapper: saml-user-property-mapper
+      consentRequired: false
+      config:
+        user.attribute: {{ $a }}
+        attribute.name: {{ $a }}
+        attribute.nameformat: Basic
+        friendly.name: {{ $a }}
+    {{- end }}
+  {{- end }}
+{{- if and (eq $c.protocol "oidc") $c.generate }}
+---
+# The client secret, generated once by External Secrets Operator into {{ $c.secretName }}. The KOG reads it into the client
+# (clientSecretRef); the downstream realm's identity provider reads the same Secret (its clientSecretRef). Nobody sees it.
+# refreshInterval "0" never regenerates it, and `keep` lets it survive an uninstall: a regenerated value is not re-pushed to
+# Keycloak while the client's spec is unchanged, so it would silently diverge from the one the downstream holds.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $c.obj }}-secret
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  length: {{ $c.length }}
+  digits: 10
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $c.obj }}-secret
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  refreshInterval: {{ $c.refreshInterval | quote }}
+  target:
+    name: {{ $c.secretName | quote }}
+    creationPolicy: Owner
+    template:
+      data:
+        {{ $c.secretKey }}: {{ "{{ .password }}" | quote }}
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: Password
+          name: {{ $c.obj }}-secret
+{{- end }}
+{{- end }}

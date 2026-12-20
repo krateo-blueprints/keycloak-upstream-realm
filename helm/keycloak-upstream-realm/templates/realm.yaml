@@ -1,0 +1,27 @@
+{{- $v := include "ur.values" . | fromYaml }}
+{{- include "ur.check" . }}
+{{- $r := $v.realm }}
+apiVersion: {{ $v.resourceGroup }}/v1
+kind: KeycloakRealm
+metadata:
+  name: {{ include "ur.slug" $r.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ur.labels" . | nindent 4 }}
+  annotations:
+    {{- include "ur.deletionPolicy" . | nindent 4 }}
+spec:
+  {{- include "ur.configurationRef" . | nindent 2 }}
+  realm: {{ $r.name | quote }}
+  enabled: {{ $r.enabled }}
+  {{- with $r.displayName }}
+  displayName: {{ . | quote }}
+  {{- end }}
+  # An identity provider for other realms: nobody registers here, accounts are made by an administrator.
+  registrationAllowed: false
+  {{- with $r.attributes }}
+  attributes:
+    {{- range $k, $val := . }}
+    {{ $k | quote }}: {{ $val | toString | quote }}
+    {{- end }}
+  {{- end }}

@@ -1,0 +1,18 @@
+{{- $v := include "ur.values" . | fromYaml }}
+{{- include "ur.check" . }}
+{{- range $v.groups }}
+---
+apiVersion: {{ $v.resourceGroup }}/v1
+kind: KeycloakGroup
+metadata:
+  name: {{ printf "%s-%s" (include "ur.slug" $v.realm.name) (include "ur.slug" .name) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "ur.deletionPolicy" $ | nindent 4 }}
+spec:
+  {{- include "ur.configurationRef" $ | nindent 2 }}
+  realm: {{ $v.realm.name | quote }}
+  name: {{ .name | quote }}
+{{- end }}

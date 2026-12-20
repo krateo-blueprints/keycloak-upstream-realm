@@ -1,0 +1,37 @@
+{{- $v := include "ur.values" . | fromYaml }}
+{{- include "ur.check" . }}
+{{- /* The upstream realm's users. NO credential is rendered, ever (ur.check refuses a key that looks like one): an administrator
+     sets each password in Keycloak. enabled and groups are create-only fields of the KOG's KeycloakUser. */}}
+{{- range $v.users }}
+---
+apiVersion: {{ $v.resourceGroup }}/v1
+kind: KeycloakUser
+metadata:
+  name: {{ .name | default (printf "%s-%s" (include "ur.slug" $v.realm.name) (include "ur.slug" .username)) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "ur.deletionPolicy" $ | nindent 4 }}
+spec:
+  {{- include "ur.configurationRef" $ | nindent 2 }}
+  realm: {{ $v.realm.name | quote }}
+  username: {{ .username | quote }}
+  enabled: {{ if hasKey . "enabled" }}{{ .enabled }}{{ else }}true{{ end }}
+  {{- if hasKey . "emailVerified" }}
+  emailVerified: {{ .emailVerified }}
+  {{- end }}
+  {{- with .firstName }}
+  firstName: {{ . | quote }}
+  {{- end }}
+  {{- with .lastName }}
+  lastName: {{ . | quote }}
+  {{- end }}
+  {{- with .email }}
+  email: {{ . | quote }}
+  {{- end }}
+  {{- with .groups }}
+  groups:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

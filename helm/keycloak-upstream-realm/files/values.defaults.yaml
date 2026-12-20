@@ -1,0 +1,102 @@
+# keycloak-upstream-realm
+#
+# A Keycloak realm that acts as an UPSTREAM identity provider for one or more named DOWNSTREAM realms (in the same Keycloak or in
+# another one). Every object is a keycloak-config-kog custom resource (plus, for a generated OIDC client secret, an External
+# Secrets Operator Password generator and ExternalSecret), reconciled against Keycloak by the KOG's controllers. Install it AFTER
+# keycloak-config-kog >= 0.16.0, in the namespace whose token Secret the KOG keeps fresh. Nothing about any customer, cluster or
+# person is built in: every name, URL and alias comes from here.
+
+# API group the KOG generates its kinds in (keycloak-config-kog's `resourceGroup`).
+resourceGroup: keycloak.ogen.krateo.io
+
+# What happens IN KEYCLOAK when one of this chart's resources is deleted (helm uninstall, a prune, a kubectl delete).
+# `orphan` (default): the Kubernetes object goes, the realm, its groups, users and clients stay in Keycloak untouched, so a mistaken
+# uninstall or prune can never wipe the realm and every user in it. A reinstall adopts them again. `delete`: Keycloak objects are
+# deleted with their resources (set it explicitly to decommission the realm, or to remove a user or a downstream by removing it
+# from values). Applied as krateo.io/deletion-policy to every KOG resource this chart renders.
+deletionPolicy: orphan
+
+# The shape of every group-membership claim and attribute this chart's clients emit: false (default) = the group's bare name
+# (`team-a`), true = its full path (`/team-a`). ONE value for all clients, on purpose: the downstream realm's identity provider
+# mappers must match exactly this form.
+groupsFullPath: false
+
+# How the KOG controllers authenticate: one <Kind>Configuration per kind this chart renders (realm, group, user, client), all
+# pointing at the bearer-token Secret keycloak-config-kog rotates.
+configuration:
+  # true (default): render the four Configurations (kept on uninstall, because the resources' finalizers authenticate through
+  # them). false: render none and use Configurations of those four kinds that already exist under `name` in the release namespace
+  # (e.g. rendered by another release in the same namespace, such as the downstream realm chart, under the same name).
+  create: true
+  name: keycloak-admin
+  # In the release namespace: install this chart where keycloak-config-kog keeps the token, so no cross-namespace Secret access
+  # is ever needed.
+  tokenSecret:
+    name: keycloak-admin-token
+    key: token
+
+# The upstream realm.
+realm:
+  # The realm's name in Keycloak. Immutable after create. Also the prefix of every Kubernetes object name this chart renders
+  # (lowercased, every run of characters outside a-z, 0-9 and "-" folded to "-").
+  name: upstream
+  displayName: ""
+  enabled: true
+  # Realm attributes, a map of string to string, rendered as the KeycloakRealm's attributes. When this realm and a downstream realm
+  # share one Keycloak and the downstream must reach this realm under another host name than its own, set frontendUrl here to the URL
+  # the downstream uses. Never a password or secret: a key that looks like one fails the render.
+  attributes: {}
+  #  frontendUrl: https://idp.example.invalid
+
+# The upstream realm's groups (top level; their names are what the broker clients' group-membership mappers emit). A name must not
+# start with "/" (that is a path). Subgroups are not rendered by this chart.
+groups: []
+#  - name: team-a
+#  - name: team-b
+
+# The upstream realm's users. NO credential is ever rendered, and a key that looks like a password or a secret value fails the
+# render: an administrator sets each password in Keycloak (the admin console, or the user's own set-password link by email).
+# Create-only fields of the KOG's KeycloakUser: enabled and groups are applied when the user is first created; changing them
+# here afterwards does not change an existing Keycloak user.
+users: []
+#  - username: ada                # required; unique, case-insensitive
+#    name: upstream-ada           # optional KeycloakUser OBJECT name (default <realm>-<username>, folded to a valid name)
+#    email: ada@example.invalid
+#    firstName: Ada
+#    lastName: Example
+#    emailVerified: true          # optional
+#    enabled: true                # optional, default true
+#    groups:                      # optional; FULL PATHS of groups declared in groups[] above (/team-a)
+#      - /team-a
+
+# The downstream realms this realm is an identity provider for. One entry per downstream realm; each may have an OIDC broker client,
+# a SAML broker client, or both. Empty (the default) renders the realm, groups and users only.
+downstreams: []
+#  - name: portal                 # required; lowercase DNS label, unique; names the objects rendered for it
+#    baseUrl: https://keycloak.example.invalid   # the downstream Keycloak's base URL (no trailing slash): with realm and an alias it builds the
+#                                                # endpoints below; unneeded when every one of them is given explicitly
+#    realm: portal                # the downstream realm's name
+#    oidc:                        # present = an OIDC confidential broker client (omit or enabled: false for none)
+#      enabled: true
+#      alias: upstream-oidc       # the downstream identity provider's alias; default <realm.name>-oidc
+#      clientId: portal           # the OIDC client id the downstream realm's identity provider sends; default the downstream's name
+#      redirectUris:              # default: [<baseUrl>/realms/<realm>/broker/<alias>/endpoint]
+#        - https://keycloak.example.invalid/realms/portal/broker/upstream-oidc/endpoint
+#      backchannelLogoutUrl: ""   # optional; the downstream provider's back-channel logout endpoint
+#      groupsClaim: groups        # the id/access/userinfo token claim holding the user's groups
+#      secret:
+#        name: portal-oidc-broker # the Secret holding the client secret (default <downstream name>-oidc-broker); the downstream realm
+#                                 # chart's identityProviders[].clientSecretRef names the same Secret and key
+#        key: clientSecret        # default clientSecret
+#        generate: true           # true (default): generated IN the cluster once, nobody sees it. false: the Secret already exists
+#        length: 48               # generated length
+#        refreshInterval: "0"     # "0" (default): generated once, never again. A duration (e.g. "8760h") regenerates it: opt-in, see the README
+#    saml:                        # present = a SAML broker client
+#      enabled: true
+#      alias: upstream-saml       # the downstream identity provider's alias; default <realm.name>-saml
+#      entityId: ""               # the downstream's SP entity id (the client id); default <baseUrl>/realms/<realm>
+#      acsUrl: ""                 # the downstream broker endpoint (assertion consumer service and the redirect URI);
+#                                 # default <baseUrl>/realms/<realm>/broker/<alias>/endpoint
+#      sloUrl: ""                 # optional single logout service URL (POST)
+#      nameIdFormat: username     # username | email | persistent | transient
+#      groupsAttribute: groups    # the assertion attribute holding the user's groups

@@ -1,0 +1,75 @@
+name: lint
+
+# Lints and renders the chart on pull requests and on every commit that reaches main, so release.yaml
+# can refuse a tag on a commit that never passed lint (krateo-blueprints/charts PUBLISHING.md rule 10).
+on:
+  pull_request:
+    paths:
+      - "**"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  # krateo-blueprints/charts PUBLISHING.md rule 9: every reusable workflow this repository calls is pinned by
+  # commit SHA with a version comment. The shared check refuses any that is not.
+  pinned-uses:
+    permissions:
+      contents: read
+    uses: krateo-blueprints/charts/.github/workflows/pinned-uses.yaml@70095ab05f1c5dc6c8dd39d0b1fdbbc7382a841c # 1.4.3
+
+  # Gating, and the check-run release consumers look for. Each gate self-tests its detector before judging the chart.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Chart gates
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml jsonschema
+          # core-provider makes every `required` key mandatory on the Composition CR, while values.yaml defaults apply only
+          # at render: requiring a defaulted key makes CRs uncreatable.
+          python3 hack/check-schema-required.py
+          # defaults file equals values.yaml, closed schema without if/then/anyOf/oneOf/not, every key in values.yaml and README
+          python3 hack/check-values.py
+          # kinds, valid and unique names, every reference resolvable, no credential, protocol attributes, refusals with controls
+          python3 hack/check-render.py
+          # Configurations are kept, deletion policy follows values, create=false renders none
+          python3 hack/check-policy.py
+          # every rendered field is declared by the minimum and the tested keycloak-config-kog (its CRD would prune the rest)
+          python3 hack/check-kog-fields.py
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Gating. release.yaml attaches the stamped CompositionDefinition to a release that release-notes may create
+      # concurrently; the publisher must treat "already exists" as success and still fail on anything else.
+      - name: Release asset publisher survives the release-notes race (hack/test-publish-release-assets.sh)
+        run: bash hack/test-publish-release-assets.sh
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Stamp the CHART_VERSION placeholder for CI
+        run: |
+          find . -type f -name Chart.yaml -not -path '*/charts/*' -not -path './.git/*' \
+            -exec sed -i "s/CHART_VERSION/0.0.0-ci/g" {} +
+
+      - name: helm lint + template (gating)
+        run: |
+          set -euo pipefail
+          helm lint helm/keycloak-upstream-realm
+          helm lint helm/keycloak-upstream-realm -f examples/values.yaml
+          helm template release helm/keycloak-upstream-realm > /dev/null
+          helm template release helm/keycloak-upstream-realm -f examples/values.yaml > /dev/null
+          helm template release helm/keycloak-upstream-realm --set global.injected=true > /dev/null
+          echo "renders with the defaults, with the example values and with an injected global"
