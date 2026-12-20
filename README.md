@@ -64,48 +64,73 @@ downstreams:
 
 ## The downstream side
 
-The downstream realm declares one identity provider per protocol. With the krateo-keycloak-realm chart:
+The downstream realm declares one identity provider per protocol. This is a copyable `identityProviders[]` for the
+[krateo-keycloak-realm](https://github.com/krateo-blueprints/krateo-keycloak-realm) chart, built from the same values as the upstream
+example above (`downstreams[]` with `baseUrl: https://keycloak.example.invalid`, `realm: portal`, `oidc: {}`, `saml: {}`, and
+`realm.name: idp` served at `https://idp.example.invalid`). The upstream realm must be reachable by the downstream Keycloak at that URL.
 
 ```yaml
 identityProviders:
   - alias: idp-oidc                  # = downstreams[].oidc.alias (default <realm.name>-oidc)
     providerId: oidc
+    trustEmail: true
+    syncMode: FORCE
     clientSecretRef:
-      name: portal-oidc-broker       # = downstreams[].oidc.secret.name, in the downstream release's namespace
+      name: portal-oidc-broker       # = downstreams[].oidc.secret.name (default <downstream name>-oidc-broker), same namespace
       key: clientSecret              # = downstreams[].oidc.secret.key
     oidc:
       clientId: portal               # = downstreams[].oidc.clientId (default the downstream's name)
+      clientAuthMethod: client_secret_post
       issuer: https://idp.example.invalid/realms/idp
       authorizationUrl: https://idp.example.invalid/realms/idp/protocol/openid-connect/auth
       tokenUrl: https://idp.example.invalid/realms/idp/protocol/openid-connect/token
       jwksUrl: https://idp.example.invalid/realms/idp/protocol/openid-connect/certs
+      useJwksUrl: true
+      validateSignature: true
+      defaultScope: openid email profile
     mappers:
-      - name: team-a
+      - name: team-a-to-group
         type: oidc-advanced-group-idp-mapper
+        syncMode: FORCE
         group: some-downstream-group
         claims:
           - key: groups              # = downstreams[].oidc.groupsClaim
             value: team-a            # the upstream group (a full path when groupsFullPath is true)
   - alias: idp-saml                  # = downstreams[].saml.alias (default <realm.name>-saml)
     providerId: saml
+    trustEmail: true
+    syncMode: FORCE
     saml:
-      entityId: https://keycloak.example.invalid/realms/portal   # = downstreams[].saml.entityId
+      entityId: https://keycloak.example.invalid/realms/portal   # = downstreams[].saml.entityId (default <baseUrl>/realms/<realm>)
       idpEntityId: https://idp.example.invalid/realms/idp
       singleSignOnServiceUrl: https://idp.example.invalid/realms/idp/protocol/saml
-      signingCertificate: MIIC...    # the upstream realm's PUBLIC signing certificate, from its SAML descriptor
+      validateSignature: true        # with the descriptor URL below, no certificate is pinned
+      postBindingAuthnRequest: true
+      postBindingResponse: true
+      principalType: SUBJECT
+    config:                          # Keycloak reads the upstream realm's signing keys from its descriptor at the first sign-in
+      useMetadataDescriptorUrl: "true"
+      metadataDescriptorUrl: https://idp.example.invalid/realms/idp/protocol/saml/descriptor
     mappers:
-      - name: team-a
+      - name: team-a-to-group
         type: saml-advanced-group-idp-mapper
+        syncMode: FORCE
         group: some-downstream-group
         attributes:
           - key: groups              # = downstreams[].saml.groupsAttribute
             value: team-a
+      - name: import-email           # first and last name: the same with attribute and user.attribute firstName / lastName
+        type: saml-user-attribute-idp-mapper
+        syncMode: INHERIT
+        config:
+          attribute.name: email
+          user.attribute: email
 ```
 
 Three things must agree between the two charts: the client id (OIDC) or entity id (SAML), the broker endpoint
 (`<baseUrl>/realms/<realm>/broker/<alias>/endpoint`, which this chart derives from `baseUrl`, `realm` and the alias), and, for
-OIDC, the Secret name and key. The SAML signing certificate is the one the upstream realm publishes at
-`<upstream>/realms/<realm.name>/protocol/saml/descriptor`.
+OIDC, the Secret name and key. `validateSignature: true` with `metadataDescriptorUrl` keeps the signature check on without pinning
+a certificate; a descriptor URL of another realm makes the sign-in fail (CI proves it).
 
 ## The OIDC client secret: generated in the cluster, never seen
 
