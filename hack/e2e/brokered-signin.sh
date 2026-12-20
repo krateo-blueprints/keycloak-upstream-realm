@@ -19,13 +19,16 @@
 #             (control: 401 against a bogus code that is 400 with the right secret)
 #   saml      the downstream provider pins no certificate: it reads the upstream descriptor (useMetadataDescriptorUrl); control: a provider
 #             pointed at ANOTHER realm's descriptor does not sign a user in and creates no user; the value is never printed
+#   subgroup  the federated users land in the SUBGROUPS /tenants/test and /tenants/other of the downstream realm (groups[].children, KOG >= 0.27.0),
+#             exactly and NOT in /tenants itself; the groups claim of the downstream portal client carries the full path, so the portal's allowedGroups
+#             [/tenants/test] admits team-a users and refuses (by claim) a user without the upstream group
 #   <proto>   for oidc and saml: before any login the downstream user does not exist; a wrong password does not reach the
 #             application and creates no downstream user (control); the right one does, the downstream user carries the upstream
 #             email, first and last name, is in the downstream group its upstream group maps to and NOT in the other, has NO
 #             password credential; a user in no group and a user in an upstream group nothing maps land in no downstream group
 # Every credential is generated inside this script, piped through files or stdin, and never printed.
 set -uo pipefail
-OASGENV=${OASGEN_VERSION:-1.15.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.26.0} REALMV=${REALM_CHART_VERSION:-0.19.1}
+OASGENV=${OASGEN_VERSION:-1.15.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.27.0} REALMV=${REALM_CHART_VERSION:-0.19.1} REALM_DIR=${REALM_CHART_DIR:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 CHART=$ROOT/helm/keycloak-upstream-realm
@@ -94,7 +97,14 @@ pull oci://ghcr.io/krateo-blueprints/charts/keycloak-operator $KCCHARTV
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak $KCCHARTV
 pull oci://ghcr.io/external-secrets/charts/external-secrets 2.15.0
 pull oci://ghcr.io/krateo-blueprints/charts/keycloak-config-kog $KOGV
-pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
+if [ -n "$REALM_DIR" ]; then
+  # The downstream chart from a checkout (its main branch in CI), packaged from a COPY with the version placeholder stamped.
+  cp -R "$REALM_DIR/helm/krateo-keycloak-realm" $WK/dn-src
+  sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" $WK/dn-src/Chart.yaml && rm -f $WK/dn-src/Chart.yaml.bak
+  hm package $WK/dn-src -d $WK/pull > /dev/null && REALMV=0.0.0-ci && echo "krateo-keycloak-realm 0.0.0-ci (checkout $(git -C "$REALM_DIR" rev-parse --short HEAD 2>/dev/null))" | tee -a $OUT/versions.txt
+else
+  pull oci://ghcr.io/krateo-blueprints/charts/krateo-keycloak-realm $REALMV
+fi
 # This chart (the working tree), packaged from a COPY so the CHART_VERSION placeholder is stamped without touching the tree.
 cp -R "$CHART" $WK/up-src
 sed -i.bak "s/CHART_VERSION/0.0.0-ci/g" $WK/up-src/Chart.yaml && rm -f $WK/up-src/Chart.yaml.bak
@@ -391,9 +401,13 @@ parentClient:
   name: Downstream application
   redirectUris:
     - $CALLBACK
+# The federated users land in SUBGROUPS of tenants: team-a in /tenants/test, team-b in /tenants/other. Full paths in the groups claim.
+groupsFullPath: true
 groups:
-  - name: downstream-a
-  - name: downstream-b
+  - name: tenants
+    children:
+      - name: test
+      - name: other
 identityProviders:
   - alias: upstream-oidc
     providerId: oidc
@@ -418,14 +432,14 @@ identityProviders:
       - name: team-a-to-group
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
-        group: downstream-a
+        group: /tenants/test
         claims:
           - key: groups
             value: team-a
       - name: team-b-to-group
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
-        group: downstream-b
+        group: /tenants/other
         claims:
           - key: groups
             value: team-b
@@ -453,14 +467,14 @@ identityProviders:
       - name: team-a-to-group
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
-        group: downstream-a
+        group: /tenants/test
         attributes:
           - key: groups
             value: team-a
       - name: team-b-to-group
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
-        group: downstream-b
+        group: /tenants/other
         attributes:
           - key: groups
             value: team-b
@@ -502,7 +516,9 @@ identityProviders:
 YAML
 hm install dn $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/dn-values.yaml > $WK/dn.log 2>&1 && pass "krateo-keycloak-realm $REALMV installed as the downstream" || { fail "downstream install"; tail -20 $WK/dn.log; exit 1; }
 REL=dn
-all_ready keycloakrealms keycloakgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
+all_ready keycloakrealms keycloakgroups keycloaksubgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
+api GET /$DN/groups | jq -e '[.[] | select(.name == "tenants") | .subGroups[].path] | sort == ["/tenants/other","/tenants/test"]' >/dev/null \
+  && pass "exist: the downstream realm has /tenants with the subgroups /tenants/test and /tenants/other (declared by groups[].children)" || fail "exist: downstream subgroups are $(api GET /$DN/groups | jq -c '[.[] | {name, s: [.subGroups[]?.path]}]')"
 for a in upstream-oidc:oidc upstream-saml:saml other-saml:saml; do
   [ "$(api GET /$DN/identity-provider/instances/${a%%:*} | jq -r .providerId)" = "${a##*:}" ] && pass "exist: downstream IdP ${a%%:*} has providerId ${a##*:}" || fail "exist: downstream IdP ${a%%:*} missing"
 done
@@ -536,7 +552,7 @@ drive() { # drive IDP USER PASSWORDFILE -> RESULT=callback | loginerror | stuck 
     case $code in
       30?)
         loc=$(grep -i '^location:' $hdr | head -1 | tr -d '\r' | sed -E 's/^[Ll]ocation: *//')
-        case "$loc" in "$CALLBACK"*) RESULT=callback; CB_HAS_CODE=no; case "$loc" in *code=*) CB_HAS_CODE=yes;; esac; echo "  [$user/$idp] reached the application redirect"; return;; esac
+        case "$loc" in "$CALLBACK"*) RESULT=callback; CODE=$(echo "$loc" | sed -nE 's/.*[?&]code=([^&]*).*/\1/p'); CB_HAS_CODE=no; case "$loc" in *code=*) CB_HAS_CODE=yes;; esac; echo "  [$user/$idp] reached the application redirect"; return;; esac
         case "$loc" in http*) ;; /*) loc="$LOCAL$loc";; esac
         url=$(pub2local "$loc"); method=GET;;
       200)
@@ -557,6 +573,14 @@ drive() { # drive IDP USER PASSWORDFILE -> RESULT=callback | loginerror | stuck 
 dn_id() { uid $DN "$1"; }
 dn_idps() { api GET "/$DN/users/$1/federated-identity" | jq -c '[.[].identityProvider] | sort'; }
 dn_groups() { ugroups $DN "$1"; }
+claims() { local p; p=$(printf %s "$1" | cut -d. -f2 | tr '_-' '/+'); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; printf %s "$p" | base64 -d 2>/dev/null; }
+# the downstream portal client's groups claim for the sign-in just driven (the code exchange; no token is printed)
+id_groups() {
+  local c; c=$(curl -sS -o $WK/dtok.json -w '%{http_code}' -X POST "$LOCAL/realms/$DN/protocol/openid-connect/token" -d grant_type=authorization_code -d client_id=downstream-app \
+    --data-urlencode "code=$CODE" --data-urlencode "redirect_uri=$CALLBACK" --data-urlencode "code_verifier=$VERIFIER")
+  [ "$c" = 200 ] || { echo "ERR$c"; return; }
+  claims "$(jq -r .id_token $WK/dtok.json)" | jq -c '(.groups // []) | sort'
+}
 
 proto_arm() { # proto_arm PROTO IDP
   local p=$1 idp=$2 u id want
@@ -569,7 +593,7 @@ proto_arm() { # proto_arm PROTO IDP
   [ -z "$(dn_id $u)" ] && pass "$p: control: the wrong-password attempt created no downstream user" || fail "$p: control: a downstream user $u exists after a failed login"
   for t in a b c none; do
     u=$p-$t
-    case $t in a) want='["/downstream-a"]';; b) want='["/downstream-b"]';; *) want='[]';; esac
+    case $t in a) want='["/tenants/test"]';; b) want='["/tenants/other"]';; *) want='[]';; esac
     drive $idp $u $WK/pw-$u
     [ "$RESULT" = callback ] && pass "$p: $u signed in through $idp and was sent back to the application" || { fail "$p: $u sign-in ended RESULT=$RESULT ($LAST_PAGE_ERR)"; continue; }
     id=$(dn_id $u)
@@ -577,6 +601,8 @@ proto_arm() { # proto_arm PROTO IDP
     echo "$p: $u federated identities $(dn_idps $id), groups $(dn_groups $id)"
     [ "$(dn_idps $id)" = "[\"$idp\"]" ] && pass "$p: $u has a federated identity link to $idp and no other" || fail "$p: $u links $(dn_idps $id)"
     [ "$(dn_groups $id)" = "$want" ] && pass "$p: $u lands in exactly $want" || fail "$p: $u groups are $(dn_groups $id), want $want"
+    gc=$(id_groups)
+    [ "$gc" = "$want" ] && pass "$p: $u's token for the downstream portal client carries groups $want (allowedGroups [/tenants/test] would $([ "$t" = a ] && echo admit || echo refuse) it: the sign-in lands at Keycloak, the refusal is the portal's, by claim)" || fail "$p: $u token groups claim is $gc, want $want"
     api GET /$DN/users/$id | jq -e --arg u $u --arg p $p --arg t $t '.email == ($u + "@example.invalid") and .firstName == ("First-" + $t) and .lastName == ("Last-" + $p)' >/dev/null \
       && pass "$p: $u carries the upstream email, first and last name" || fail "$p: $u profile is $(api GET /$DN/users/$id | jq -c '{email, firstName, lastName}')"
     [ "$(ucreds $DN $id)" = '[]' ] && pass "$p: $u has NO password credential downstream" || fail "$p: $u has downstream credentials: $(ucreds $DN $id)"

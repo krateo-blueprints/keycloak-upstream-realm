@@ -21,7 +21,7 @@ import yaml
 
 import lib
 
-TESTED = ["0.26.0"]
+TESTED = ["0.26.0", "0.27.0"]
 ASSET = {"KeycloakRealm": "realm", "KeycloakGroup": "group", "KeycloakUser": "user", "KeycloakClient": "client", "KeycloakUserGroupMembership": "usergroupmembership"}
 errors = []
 

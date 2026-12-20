@@ -15,11 +15,11 @@ on:
   workflow_dispatch:
     inputs:
       kog_version:
-        description: "keycloak-config-kog chart"
-        default: "0.26.0"
-      realm_chart_version:
-        description: "krateo-keycloak-realm chart used as the downstream realm"
-        default: "0.19.1"
+        description: "keycloak-config-kog chart (>= 0.27.0: KeycloakSubGroup)"
+        default: "0.27.0"
+      realm_ref:
+        description: "krateo-keycloak-realm ref used as the downstream realm (its groups[].children needs the main branch until released)"
+        default: "main"
 
 permissions:
   contents: read
@@ -36,6 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: The downstream realm chart (krateo-keycloak-realm)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: krateo-blueprints/krateo-keycloak-realm
+          ref: ${{ inputs.realm_ref || 'main' }}
+          path: realm-main
+
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       # Installs the kind binary only; the script creates its own cluster with an explicit kubeconfig.
@@ -51,8 +58,8 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/out
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
-          KOG_VERSION: ${{ inputs.kog_version || '0.26.0' }}
-          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || '0.19.1' }}
+          KOG_VERSION: ${{ inputs.kog_version || '0.27.0' }}
+          REALM_CHART_DIR: ${{ github.workspace }}/realm-main
           OASGEN_VERSION: "1.15.0"
         run: hack/e2e/brokered-signin.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
 
