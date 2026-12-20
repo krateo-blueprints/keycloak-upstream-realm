@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI gate for the lifecycle of what the chart renders.
 
-CONFIGURATIONS the four Configurations carry helm.sh/resource-policy: keep (the resources' finalizers delete their Keycloak objects
+CONFIGURATIONS the Configurations carry helm.sh/resource-policy: keep (the resources' finalizers delete their Keycloak objects
                through them: removed in the same pass as the resources, every delete would fail forever); configuration.create=false
                renders none; configuration.name is what every resource's configurationRef names.
 DELETION       the default is orphan on every KOG resource, deletionPolicy=delete is delete on every one, and nothing else.
@@ -26,8 +26,8 @@ def err(m):
 def problems(docs, policy="orphan", created=True):
     out = []
     confs = [d for d in docs if d["kind"].endswith("Configuration")]
-    if created and len(confs) != 4:
-        out.append(f"{len(confs)} Configurations rendered, want 4")
+    if created and len(confs) != 5:
+        out.append(f"{len(confs)} Configurations rendered, want 5 (realm, group, user, client, membership)")
     if not created and confs:
         out.append("configuration.create=false still renders Configurations")
     for c in confs:

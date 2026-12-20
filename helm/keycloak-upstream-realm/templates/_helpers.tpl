@@ -42,6 +42,16 @@ equal, so a name that is too long fails the render, naming where it came from. A
 {{- end -}}
 {{- end -}}
 
+{{- /* The object name of the membership of (user, group): a readable prefix (realm-user-group, folded, at most 54 characters), "-" and the
+first 8 hex digits of sha256 over the RAW realm, username and group. Always hashed: the prefix alone cannot tell user "a-b" in group "c" from
+user "a" in group "b-c". Valid DNS-1123 label of at most 63 characters. Input: dict realm, username, group. */ -}}
+{{- define "ur.membershipName" -}}
+{{- $hash := printf "%s\x00%s\x00%s" .realm .username .group | sha256sum | trunc 8 -}}
+{{- $slug := regexReplaceAll "[^a-z0-9-]+" (printf "%s-%s-%s" .realm .username .group | lower) "-" -}}
+{{- $prefix := regexReplaceAll "-+$" ($slug | trimPrefix "-" | trunc 54) "" -}}
+{{- if $prefix -}}{{ $prefix }}-{{ $hash }}{{- else -}}{{ $hash }}{{- end -}}
+{{- end -}}
+
 {{- /* A key that looks like a password or a secret value, anywhere in a tree, fails the render, naming the path. The upstream
 realm's users carry no credential: an administrator sets passwords in Keycloak. Args: path, value. */ -}}
 {{- define "ur.refuseSecretKeys" -}}

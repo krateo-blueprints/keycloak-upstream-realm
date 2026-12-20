@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """CI gate for what the chart renders, on examples/values.yaml (two downstreams: OIDC+SAML, OIDC only).
 
+MEMBERSHIP each (user, group) is one KeycloakUserGroupMembership, never KeycloakUser.spec.groups.
 KINDS      the rendered kinds are exactly the set the chart documents, and with the defaults (no downstream) only the realm,
            its Configurations and nothing that needs External Secrets Operator.
 NAMES      every object name is a valid DNS-1123 label of at most 63 characters, unique per kind.
@@ -33,7 +34,7 @@ def err(msg):
 KIND_ORDER = {
     "KeycloakRealm", "KeycloakGroup", "KeycloakUser", "KeycloakClient",
     "KeycloakRealmConfiguration", "KeycloakGroupConfiguration", "KeycloakUserConfiguration", "KeycloakClientConfiguration",
-    "Password", "ExternalSecret",
+    "Password", "ExternalSecret", "KeycloakUserGroupMembership", "KeycloakUserGroupMembershipConfiguration",
 }
 DNS = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
@@ -87,12 +88,23 @@ def problems(docs):
         if e["spec"]["refreshInterval"] not in ("0",) and not re.match(r"^[1-9][0-9]*[smh]$", e["spec"]["refreshInterval"]):
             out.append(f"ExternalSecret/{e['metadata']['name']}: bad refreshInterval")
     groups = {g["spec"]["name"] for g in k.get("KeycloakGroup", [])}
+    usernames = {u["spec"]["username"] for u in k.get("KeycloakUser", [])}
     for u in k.get("KeycloakUser", []):
         if "credentials" in u["spec"]:
             out.append(f"KeycloakUser/{u['metadata']['name']}: renders credentials")
-        for gp in u["spec"].get("groups", []):
-            if not gp.startswith("/") or gp[1:] not in groups:
-                out.append(f"KeycloakUser/{u['metadata']['name']}: group {gp} is not a rendered KeycloakGroup")
+        if "groups" in u["spec"]:
+            out.append(f"KeycloakUser/{u['metadata']['name']}: renders spec.groups (create-only, races the group): use KeycloakUserGroupMembership")
+    pairs = set()
+    for m in k.get("KeycloakUserGroupMembership", []):
+        s = m["spec"]
+        n = m["metadata"]["name"]
+        if s["username"] not in usernames:
+            out.append(f"KeycloakUserGroupMembership/{n}: user {s['username']} is not a rendered KeycloakUser")
+        if not s["group"].startswith("/") or s["group"][1:] not in groups:
+            out.append(f"KeycloakUserGroupMembership/{n}: group {s['group']} is not a rendered KeycloakGroup")
+        if (s["username"], s["group"]) in pairs:
+            out.append(f"KeycloakUserGroupMembership/{n}: membership repeated")
+        pairs.add((s["username"], s["group"]))
     ids = set()
     for c in k.get("KeycloakClient", []):
         s = c["spec"]
@@ -135,7 +147,7 @@ docs = lib.render()
 kinds = by_kind(docs)
 for e in problems(docs):
     err(e)
-want = {"KeycloakRealm": 1, "KeycloakGroup": 2, "KeycloakUser": 2, "KeycloakClient": 3, "ExternalSecret": 2, "Password": 2,
+want = {"KeycloakRealm": 1, "KeycloakGroup": 2, "KeycloakUser": 2, "KeycloakUserGroupMembership": 2, "KeycloakUserGroupMembershipConfiguration": 1, "KeycloakClient": 3, "ExternalSecret": 2, "Password": 2,
         "KeycloakRealmConfiguration": 1, "KeycloakGroupConfiguration": 1, "KeycloakUserConfiguration": 1, "KeycloakClientConfiguration": 1}
 if {k: len(v) for k, v in kinds.items()} != want:
     err(f"the example renders {({k: len(v) for k, v in kinds.items()})}, want {want}")
@@ -144,9 +156,13 @@ next(d for d in mut if d["kind"] == "KeycloakClient" and d["spec"]["protocol"] =
 if not problems(mut):
     err("self-test: a clientSecretRef.key no ExternalSecret writes was NOT detected")
 mut = json.loads(json.dumps(docs))
-next(d for d in mut if d["kind"] == "KeycloakUser")["spec"]["groups"] = ["/undeclared"]
+next(d for d in mut if d["kind"] == "KeycloakUserGroupMembership")["spec"]["group"] = "/undeclared"
 if not problems(mut):
-    err("self-test: a user group that is not rendered was NOT detected")
+    err("self-test: a membership of a group that is not rendered was NOT detected")
+mut = json.loads(json.dumps(docs))
+next(d for d in mut if d["kind"] == "KeycloakUser")["spec"]["groups"] = ["/team-a"]
+if not problems(mut):
+    err("self-test: KeycloakUser.spec.groups was NOT detected")
 mut = json.loads(json.dumps(docs))
 next(d for d in mut if d["kind"] == "KeycloakUser")["spec"]["credentials"] = [{"type": "password"}]
 if not problems(mut):

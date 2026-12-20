@@ -3,9 +3,9 @@
 `krateo.io/requires-keycloak-config-kog` names AND by the release CI tests with, so the KOG's generated CRD never prunes it.
 
 A KOG kind's spec is the properties of the request body its create verb takes (the OpenAPI asset in the chart: assets/<kind>.yaml)
-plus the path parameter `realm` and `configurationRef`. The chart renders four kinds, so the gate checks the top-level spec keys of
-each rendered KeycloakRealm, KeycloakGroup, KeycloakUser and KeycloakClient, and the keys of each protocol mapper entry; that the
-four RestDefinitions exist; and that the user RestDefinition declares the `exact` configuration field the user Configuration sets.
+plus the path parameter `realm` and `configurationRef`. The chart renders five kinds, so the gate checks the top-level spec keys of
+each rendered KeycloakRealm, KeycloakGroup, KeycloakUser, KeycloakClient and KeycloakUserGroupMembership, and the keys of each protocol mapper entry; that the
+five RestDefinitions exist; and that the user RestDefinition declares the `exact` configuration field the user Configuration sets.
 It also requires the minimum named in Chart.yaml to be one of the releases checked.
 
 SELF-TEST: a rendered resource with a field the KOG does not declare must be flagged.
@@ -22,7 +22,7 @@ import yaml
 import lib
 
 TESTED = ["0.26.0"]
-ASSET = {"KeycloakRealm": "realm", "KeycloakGroup": "group", "KeycloakUser": "user", "KeycloakClient": "client"}
+ASSET = {"KeycloakRealm": "realm", "KeycloakGroup": "group", "KeycloakUser": "user", "KeycloakClient": "client", "KeycloakUserGroupMembership": "usergroupmembership"}
 errors = []
 
 
@@ -41,7 +41,7 @@ docs = lib.render()
 def body_props(asset):
     """Top-level spec keys the KOG declares for one kind, and the properties of each protocol mapper entry."""
     schemas = asset["components"]["schemas"]
-    post = next(v["post"] for p, v in asset["paths"].items() if "post" in v)
+    post = next(v.get("post") or v["put"] for p, v in asset["paths"].items() if "post" in v or "put" in v)
     ref = post["requestBody"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[1]
     props = set(schemas[ref]["properties"]) | {"realm", "configurationRef"}
     entry = set(schemas["ClientProtocolMapperEntry"]["properties"]) if "ClientProtocolMapperEntry" in schemas else set()

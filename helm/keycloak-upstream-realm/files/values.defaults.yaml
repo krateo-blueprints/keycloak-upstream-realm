@@ -3,7 +3,7 @@
 # A Keycloak realm that acts as an UPSTREAM identity provider for one or more named DOWNSTREAM realms (in the same Keycloak or in
 # another one). Every object is a keycloak-config-kog custom resource (plus, for a generated OIDC client secret, an External
 # Secrets Operator Password generator and ExternalSecret), reconciled against Keycloak by the KOG's controllers. Install it AFTER
-# keycloak-config-kog >= 0.16.0, in the namespace whose token Secret the KOG keeps fresh. Nothing about any customer, cluster or
+# keycloak-config-kog >= 0.23.0 (Snowplow and authn wired in, for the membership kind), in the namespace whose token Secret the KOG keeps fresh. Nothing about any customer, cluster or
 # person is built in: every name, URL and alias comes from here.
 
 # API group the KOG generates its kinds in (keycloak-config-kog's `resourceGroup`).
@@ -56,8 +56,9 @@ groups: []
 
 # The upstream realm's users. NO credential is ever rendered, and a key that looks like a password or a secret value fails the
 # render: an administrator sets each password in Keycloak (the admin console, or the user's own set-password link by email).
-# Create-only fields of the KOG's KeycloakUser: enabled and groups are applied when the user is first created; changing them
-# here afterwards does not change an existing Keycloak user.
+# `enabled` is a create-only field of the KOG's KeycloakUser: it applies when the user is first created. Group membership is not: each
+# (user, group) renders one KeycloakUserGroupMembership, which waits for both to exist, joins, re-joins when removed by hand, and on
+# delete removes only that membership.
 users: []
 #  - username: ada                # required; unique, case-insensitive
 #    name: upstream-ada           # optional KeycloakUser OBJECT name (default <realm>-<username>, folded to a valid name)

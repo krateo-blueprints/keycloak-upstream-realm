@@ -1,7 +1,7 @@
 {{- $v := include "ur.values" . | fromYaml }}
 {{- include "ur.check" . }}
 {{- /* The upstream realm's users. NO credential is rendered, ever (ur.check refuses a key that looks like one): an administrator
-     sets each password in Keycloak. enabled and groups are create-only fields of the KOG's KeycloakUser. */}}
+     sets each password in Keycloak. enabled is a create-only field of the KOG's KeycloakUser; group membership is rendered as KeycloakUserGroupMembership. */}}
 {{- range $v.users }}
 ---
 apiVersion: {{ $v.resourceGroup }}/v1
@@ -30,8 +30,25 @@ spec:
   {{- with .email }}
   email: {{ . | quote }}
   {{- end }}
-  {{- with .groups }}
-  groups:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{- $user := . }}
+{{- /* users[].groups: one KeycloakUserGroupMembership per (user, group), NOT KeycloakUser.groups: that field applies only when the user is
+     created and races the group's creation (a group that does not exist yet is silently skipped). A membership waits for both the user
+     and the group, joins once they exist, re-joins when removed by hand, and on delete removes only that membership. */}}
+{{- range .groups }}
+---
+apiVersion: {{ $v.resourceGroup }}/v1
+kind: KeycloakUserGroupMembership
+metadata:
+  name: {{ include "ur.membershipName" (dict "realm" $v.realm.name "username" $user.username "group" .) }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    {{- include "ur.deletionPolicy" $ | nindent 4 }}
+spec:
+  {{- include "ur.configurationRef" $ | nindent 2 }}
+  realm: {{ $v.realm.name | quote }}
+  username: {{ $user.username | quote }}
+  group: {{ . | quote }}
+{{- end }}
 {{- end }}

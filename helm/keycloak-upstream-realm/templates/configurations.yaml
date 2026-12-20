@@ -1,7 +1,11 @@
 {{- $v := include "ur.values" . | fromYaml }}
 {{- include "ur.check" . }}
 {{- if $v.configuration.create }}
-{{- range $kind := list "KeycloakRealmConfiguration" "KeycloakGroupConfiguration" "KeycloakUserConfiguration" "KeycloakClientConfiguration" }}
+{{- $kinds := list "KeycloakRealmConfiguration" "KeycloakGroupConfiguration" "KeycloakUserConfiguration" "KeycloakClientConfiguration" }}
+{{- $members := false }}
+{{- range $v.users }}{{- if .groups }}{{- $members = true }}{{- end }}{{- end }}
+{{- if $members }}{{- $kinds = append $kinds "KeycloakUserGroupMembershipConfiguration" }}{{- end }}
+{{- range $kind := $kinds }}
 ---
 # How the KOG's {{ trimSuffix "Configuration" $kind }} controller authenticates: the bearer token that
 # keycloak-config-kog keeps fresh in a Secret.

@@ -19,15 +19,17 @@ any realm that brokers from an OIDC or SAML identity provider.
 | `KeycloakRealm` | the release | KOG |
 | `KeycloakGroup` | `groups[]` entry | KOG |
 | `KeycloakUser` | `users[]` entry | KOG |
+| `KeycloakUserGroupMembership` | each (user, group) of `users[].groups` | KOG >= 0.23.0, Snowplow and authn |
 | `KeycloakClient` | enabled `downstreams[].oidc` and `downstreams[].saml` block | KOG |
-| `KeycloakRealmConfiguration`, `KeycloakGroupConfiguration`, `KeycloakUserConfiguration`, `KeycloakClientConfiguration` | the release (when `configuration.create`) | KOG |
+| `KeycloakRealmConfiguration`, `KeycloakGroupConfiguration`, `KeycloakUserConfiguration`, `KeycloakClientConfiguration` (and `KeycloakUserGroupMembershipConfiguration` when a user has groups) | the release (when `configuration.create`) | KOG |
 | `Password` (generator) and `ExternalSecret` | OIDC client with `secret.generate` | External Secrets Operator |
 
 ## Requirements
 
-- keycloak-config-kog >= 0.16.0 (it requires oasgen-provider >= 0.91.1), installed and authenticated against the target Keycloak,
+- keycloak-config-kog >= 0.23.0 (it requires oasgen-provider >= 1.11.0; the membership kind is delegated, so Snowplow >= 1.12.66 and
+  authn must be wired into the KOG as its docs describe), installed and authenticated against the target Keycloak,
   in the namespace this chart is installed into. These are the chart's `krateo.io/requires-*` annotations; CI renders the chart
-  against the KOG's own schemas of 0.16.0 and of the release it is tested with (0.26.0), and refuses a field the KOG would prune.
+  against the KOG's own schemas of 0.23.0 and of the release it is tested with (0.26.0), and refuses a field the KOG would prune.
 - External Secrets Operator, only for a generated OIDC client secret (keycloak-config-kog needs it anyway to keep its admin token
   fresh).
 
@@ -131,8 +133,9 @@ file, no rendered object and no log.
 `users[]` renders `KeycloakUser` resources with username, email, first and last name, `enabled` and `groups`; **never a credential**.
 The render fails on any key whose name looks like a password or a secret value (`password`, `secret`, `credential`, `token`, ...)
 under `users` or `realm.attributes`, and the schema refuses unknown keys. An administrator sets each password in Keycloak (the
-admin console or the user's own set-password link). `enabled` and `groups` are create-only fields of the KOG's `KeycloakUser`: they
-apply when the user is first created.
+admin console or the user's own set-password link). `enabled` is a create-only field of the KOG's `KeycloakUser`. Group
+membership is not a field of the user: each (user, group) is one `KeycloakUserGroupMembership`, which waits until both exist (a group
+created after the user is joined once it appears), re-joins a membership removed by hand, and on delete removes only that membership.
 
 Groups are top-level only (this chart renders no subgroups); a user's `groups` are full paths of declared groups, `/team-a`.
 
@@ -182,7 +185,7 @@ refused.
 | `users[].lastName` | | Last name. |
 | `users[].emailVerified` | | Whether the email is verified. |
 | `users[].enabled` | `true` | Enabled when created (create-only). |
-| `users[].groups` | | Full paths of declared groups (create-only). |
+| `users[].groups` | | Full paths of declared groups; one membership object each. |
 | `downstreams` | `[]` | The downstream realms. |
 | `downstreams[].name` | | Required; lowercase DNS label, unique. |
 | `downstreams[].baseUrl` | | The downstream Keycloak's base URL, no trailing slash; derives default endpoints. |

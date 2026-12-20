@@ -148,7 +148,7 @@
           },
           "groups": {
             "type": "array",
-            "description": "Full paths of groups declared in groups[], e.g. /team-a (create-only).",
+            "description": "Full paths of groups declared in groups[], e.g. /team-a. One KeycloakUserGroupMembership each.",
             "items": {
               "type": "string",
               "description": "A group path.",
