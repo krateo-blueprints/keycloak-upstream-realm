@@ -28,7 +28,7 @@
 #             password credential; a user in no group and a user in an upstream group nothing maps land in no downstream group
 # Every credential is generated inside this script, piped through files or stdin, and never printed.
 set -uo pipefail
-OASGENV=${OASGEN_VERSION:-1.15.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.27.0} REALMV=${REALM_CHART_VERSION:-0.19.1} REALM_DIR=${REALM_CHART_DIR:-}
+OASGENV=${OASGEN_VERSION:-1.17.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.27.0} REALMV=${REALM_CHART_VERSION:-0.20.0} REALM_DIR=${REALM_CHART_DIR:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 CHART=$ROOT/helm/keycloak-upstream-realm
@@ -517,7 +517,9 @@ YAML
 hm install dn $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/dn-values.yaml > $WK/dn.log 2>&1 && pass "krateo-keycloak-realm $REALMV installed as the downstream" || { fail "downstream install"; tail -20 $WK/dn.log; exit 1; }
 REL=dn
 all_ready keycloakrealms keycloakgroups keycloaksubgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
-api GET /$DN/groups | jq -e '[.[] | select(.name == "tenants") | .subGroups[].path] | sort == ["/tenants/other","/tenants/test"]' >/dev/null \
+# A child converges at the controller's resync, not at Ready of its parent: wait for the state itself (10 minutes, above the resync).
+subs_ok() { api GET /$DN/groups | jq -e '[.[] | select(.name == "tenants") | .subGroups[].path] | sort == ["/tenants/other","/tenants/test"]' >/dev/null; }
+until_cmd 120 5 subs_ok \
   && pass "exist: the downstream realm has /tenants with the subgroups /tenants/test and /tenants/other (declared by groups[].children)" || fail "exist: downstream subgroups are $(api GET /$DN/groups | jq -c '[.[] | {name, s: [.subGroups[]?.path]}]')"
 for a in upstream-oidc:oidc upstream-saml:saml other-saml:saml; do
   [ "$(api GET /$DN/identity-provider/instances/${a%%:*} | jq -r .providerId)" = "${a##*:}" ] && pass "exist: downstream IdP ${a%%:*} has providerId ${a##*:}" || fail "exist: downstream IdP ${a%%:*} missing"
