@@ -209,8 +209,8 @@ delete the realm and its users; it also means that removing a user from `users[]
 Configurations are kept on uninstall (the resources' finalizers authenticate through them).
 
 Memberships are the exception: they grant access, so a `KeycloakUserGroupMembership` always deletes, whatever `deletionPolicy` says. Removing a
-group from a user's `groups` revokes it in Keycloak (the user and the group stay); this fails closed. Since 0.1.0 this is a behaviour change
-for releases that relied on `orphan` to keep memberships. The e2e proves it on the default policy.
+group from a user's `groups` revokes it in Keycloak (the user and the group stay); this fails closed. This changed after 0.1.0: in 0.1.0 a membership
+followed `deletionPolicy`, so under the default `orphan` a group removed from values stayed in Keycloak. The e2e proves the new rule on the default policy.
 
 ## Values
 
