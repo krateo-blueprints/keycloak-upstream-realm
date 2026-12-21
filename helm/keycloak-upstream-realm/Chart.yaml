@@ -1,0 +1,33 @@
+apiVersion: v2
+name: keycloak-upstream-realm
+description: >-
+  A Keycloak realm that acts as an upstream identity provider for one or more named downstream realms
+  (in the same Keycloak or another one), declared only as keycloak-config-kog custom resources: the
+  realm, its groups, its users (never with a credential), and per downstream one OIDC and/or one SAML
+  broker client whose protocol mappers carry email, first and last name and group membership. The
+  OIDC clients' secrets are generated in the cluster by External Secrets Operator and never seen.
+type: application
+version: CHART_VERSION
+appVersion: "1.0.0"
+icon: https://raw.githubusercontent.com/krateo-platformops/.github/main/brand/logo.svg
+home: https://github.com/krateo-blueprints/keycloak-upstream-realm
+# Helm's `sources` is the source code of THIS chart; release tooling resolves the chart version as a
+# tag in each listed repository, so only this repository belongs here.
+sources:
+  - https://github.com/krateo-blueprints/keycloak-upstream-realm
+keywords:
+  - keycloak
+  - realm
+  - identity-provider
+  - oidc
+  - saml
+maintainers:
+  - name: krateo
+annotations:
+  # The kinds this chart renders are KeycloakRealm, KeycloakGroup, KeycloakUser, KeycloakClient and KeycloakUserGroupMembership and
+  # their Configurations. KeycloakUserGroupMembership is the newest: served since keycloak-config-kog 0.23.0, which requires
+  # oasgen-provider >= 1.11.0 and, for this delegated kind, Snowplow >= 1.12.66 and authn wired into the KOG's rest-dynamic-controller
+  # (see the KOG's docs/api.md). The ExternalSecret and Password generator of a generated client secret belong to External Secrets
+  # Operator (external-secrets.io/v1 and generators.external-secrets.io/v1alpha1), which keycloak-config-kog needs anyway.
+  krateo.io/requires-keycloak-config-kog: ">= 0.23.0"
+  krateo.io/requires-oasgen-provider: ">= 1.11.0"

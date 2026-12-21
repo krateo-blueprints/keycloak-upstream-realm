@@ -1,0 +1,40 @@
+{{- $v := include "ur.values" . | fromYaml }}
+{{- include "ur.check" . }}
+{{- if $v.configuration.create }}
+{{- $kinds := list "KeycloakRealmConfiguration" "KeycloakGroupConfiguration" "KeycloakUserConfiguration" "KeycloakClientConfiguration" }}
+{{- $members := false }}
+{{- range $v.users }}{{- if .groups }}{{- $members = true }}{{- end }}{{- end }}
+{{- if $members }}{{- $kinds = append $kinds "KeycloakUserGroupMembershipConfiguration" }}{{- end }}
+{{- range $kind := $kinds }}
+---
+# How the KOG's {{ trimSuffix "Configuration" $kind }} controller authenticates: the bearer token that
+# keycloak-config-kog keeps fresh in a Secret.
+apiVersion: {{ $v.resourceGroup }}/v1alpha1
+kind: {{ $kind }}
+metadata:
+  name: {{ $v.configuration.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ur.labels" $ | nindent 4 }}
+  annotations:
+    # Kept on uninstall: the CRs' finalizers DELETE their Keycloak objects through this Configuration. If uninstall
+    # removed it in the same pass (helm deletes everything at once), every CR would fail its delete forever. It holds
+    # no secret, only a pointer to the token Secret, and a reinstall under the same release name adopts it.
+    helm.sh/resource-policy: keep
+spec:
+  authentication:
+    bearer:
+      tokenRef:
+        name: {{ $v.configuration.tokenSecret.name }}
+        namespace: {{ $.Release.Namespace }}
+        key: {{ $v.configuration.tokenSecret.key }}
+  {{- if eq $kind "KeycloakUserConfiguration" }}
+  # The KOG's user findby asks Keycloak for ONE user (?username=<spec.username>&exact=true) instead of reading its
+  # default first page of 100 users. A KOG configurationField, so it lives here and not on the CR. Needs KOG >= 0.11.0.
+  configuration:
+    query:
+      findby:
+        exact: true
+  {{- end }}
+{{- end }}
+{{- end }}

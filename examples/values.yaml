@@ -1,0 +1,34 @@
+# An upstream realm for two downstream realms, one brokering over OIDC and SAML, one over OIDC only. Every name is an example.
+realm:
+  name: idp
+  displayName: Example identity provider
+groups:
+  - name: team-a
+  - name: team-b
+users:
+  - username: ada
+    email: ada@example.invalid
+    firstName: Ada
+    lastName: Example
+    groups:
+      - /team-a
+  - username: bob
+    email: bob@example.invalid
+    firstName: Bob
+    lastName: Example
+    groups:
+      - /team-b
+downstreams:
+  - name: portal
+    baseUrl: https://keycloak.example.invalid
+    realm: portal
+    oidc:
+      secret:
+        name: portal-oidc-broker
+    saml: {}
+  - name: tools
+    realm: tools
+    oidc:
+      alias: idp-oidc
+      redirectUris:
+        - https://sso.example.invalid/realms/tools/broker/idp-oidc/endpoint

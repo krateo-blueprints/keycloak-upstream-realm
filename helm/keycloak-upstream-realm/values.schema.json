@@ -1,0 +1,321 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "keycloak-upstream-realm values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Injected by Krateo's chart-inspector at install time."
+    },
+    "resourceGroup": {
+      "type": "string",
+      "description": "API group the KOG generates its kinds in.",
+      "minLength": 1
+    },
+    "deletionPolicy": {
+      "type": "string",
+      "description": "orphan (default): deleting this chart's resources leaves the Keycloak objects in place. delete: deletes them.",
+      "enum": [
+        "orphan",
+        "delete"
+      ]
+    },
+    "groupsFullPath": {
+      "type": "boolean",
+      "description": "false (default): group-membership claims and attributes carry the bare group name. true: the full path."
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "true (default): render the four Configurations. false: use existing ones."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the <Kind>Configuration of each kind this chart renders.",
+          "minLength": 1
+        },
+        "tokenSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Secret holding the KOG's bearer token.",
+              "minLength": 1
+            },
+            "key": {
+              "type": "string",
+              "description": "Key of the token in that Secret.",
+              "minLength": 1
+            }
+          },
+          "description": "The KOG-managed bearer-token Secret, in the release namespace."
+        }
+      },
+      "description": "How the KOG controllers authenticate."
+    },
+    "realm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The realm's name in Keycloak; also the prefix of every object name.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "displayName": {
+          "type": "string",
+          "description": "The realm's display name."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the realm is enabled."
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Realm attributes (string to string), e.g. frontendUrl.",
+          "additionalProperties": {
+            "type": "string",
+            "description": "An attribute value."
+          }
+        }
+      },
+      "description": "The upstream realm."
+    },
+    "groups": {
+      "type": "array",
+      "description": "The upstream realm's top-level groups.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Group name; must not start with /.",
+            "pattern": "^[^/]",
+            "minLength": 1
+          }
+        },
+        "description": "A group.",
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "users": {
+      "type": "array",
+      "description": "The upstream realm's users, never with a credential.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "The Keycloak username, unique, case-insensitive.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._@+-]*$",
+            "maxLength": 255
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional KeycloakUser object name.",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 63
+          },
+          "email": {
+            "type": "string",
+            "description": "The user's email address."
+          },
+          "firstName": {
+            "type": "string",
+            "description": "The user's first name."
+          },
+          "lastName": {
+            "type": "string",
+            "description": "The user's last name."
+          },
+          "emailVerified": {
+            "type": "boolean",
+            "description": "Whether the email is verified."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the account is enabled when created (create-only). Default true."
+          },
+          "groups": {
+            "type": "array",
+            "description": "Full paths of groups declared in groups[], e.g. /team-a. One KeycloakUserGroupMembership each.",
+            "items": {
+              "type": "string",
+              "description": "A group path.",
+              "pattern": "^/[^/]+$"
+            }
+          }
+        },
+        "description": "A user.",
+        "required": [
+          "username"
+        ]
+      }
+    },
+    "downstreams": {
+      "type": "array",
+      "description": "The downstream realms this realm is an identity provider for.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Required. Lowercase DNS label, unique among downstreams; names the objects rendered for this downstream.",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 40
+          },
+          "baseUrl": {
+            "type": "string",
+            "description": "The downstream Keycloak's base URL, no trailing slash. With realm and an alias it builds the default endpoints; unneeded when every endpoint is given.",
+            "pattern": "^(|https?://[^/?#\\s]+(/[^?#\\s]*[^/?#\\s])?)$"
+          },
+          "realm": {
+            "type": "string",
+            "description": "The downstream realm's name.",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+          },
+          "oidc": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "false renders no OIDC client for this downstream (default true when the block is present)."
+              },
+              "alias": {
+                "type": "string",
+                "description": "The downstream identity provider's alias; builds the default redirect URI. Default <realm.name>-oidc.",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "maxLength": 63
+              },
+              "clientId": {
+                "type": "string",
+                "description": "The OIDC client id the downstream realm's identity provider sends (its identityProviders[].oidc.clientId). Default the downstream's name.",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "redirectUris": {
+                "type": "array",
+                "description": "The downstream broker endpoint(s), exact. Default [<baseUrl>/realms/<realm>/broker/<alias>/endpoint].",
+                "items": {
+                  "type": "string",
+                  "description": "A redirect URI.",
+                  "pattern": "^https?://[^\\s]+$"
+                }
+              },
+              "backchannelLogoutUrl": {
+                "type": "string",
+                "description": "Optional. The downstream provider's back-channel logout endpoint.",
+                "pattern": "^(|https?://\\S+)$"
+              },
+              "groupsClaim": {
+                "type": "string",
+                "description": "The token claim holding the user's groups. Default groups.",
+                "minLength": 1
+              },
+              "secret": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "The Secret holding the client secret, in the release namespace. Default <downstream name>-oidc-broker. Required when generate is false.",
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "maxLength": 253
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "The key in that Secret. Default clientSecret.",
+                    "pattern": "^[-._a-zA-Z0-9]+$",
+                    "maxLength": 253
+                  },
+                  "generate": {
+                    "type": "boolean",
+                    "description": "true (default): render an External Secrets Operator Password generator and ExternalSecret that write the Secret in the cluster, once. false: the Secret already exists and only the reference is rendered."
+                  },
+                  "length": {
+                    "type": "integer",
+                    "description": "Length of the generated secret. Default 48.",
+                    "minimum": 16,
+                    "maximum": 256
+                  },
+                  "refreshInterval": {
+                    "type": "string",
+                    "description": "ExternalSecret refreshInterval. \"0\" (default) generates the secret once and never again. A duration such as 8760h regenerates it on that interval: opt-in, read the README first.",
+                    "pattern": "^(0|[1-9][0-9]*(s|m|h))$"
+                  }
+                },
+                "description": "The client secret of the OIDC broker client: generated in the cluster and never seen, or referenced when it already exists."
+              }
+            },
+            "description": "An OIDC confidential broker client."
+          },
+          "saml": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "false renders no SAML client for this downstream (default true when the block is present)."
+              },
+              "alias": {
+                "type": "string",
+                "description": "The downstream identity provider's alias; builds the default ACS URL. Default <realm.name>-saml.",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "maxLength": 63
+              },
+              "entityId": {
+                "type": "string",
+                "description": "The downstream's service-provider entity id, which is the client id. Default <baseUrl>/realms/<realm>.",
+                "pattern": "^(|\\S+)$"
+              },
+              "acsUrl": {
+                "type": "string",
+                "description": "The downstream broker endpoint, used as assertion consumer service and redirect URI. Default <baseUrl>/realms/<realm>/broker/<alias>/endpoint.",
+                "pattern": "^(|https?://\\S+)$"
+              },
+              "sloUrl": {
+                "type": "string",
+                "description": "Optional. The downstream single logout service URL (POST binding).",
+                "pattern": "^(|https?://\\S+)$"
+              },
+              "nameIdFormat": {
+                "type": "string",
+                "description": "The NameID format of the assertion. Default username.",
+                "enum": [
+                  "username",
+                  "email",
+                  "persistent",
+                  "transient"
+                ]
+              },
+              "groupsAttribute": {
+                "type": "string",
+                "description": "The assertion attribute holding the user's groups. Default groups.",
+                "minLength": 1
+              }
+            },
+            "description": "A SAML broker client."
+          }
+        },
+        "description": "One downstream realm this realm is an identity provider for.",
+        "required": [
+          "name"
+        ]
+      }
+    }
+  }
+}
