@@ -19,9 +19,10 @@
 #             (control: 401 against a bogus code that is 400 with the right secret)
 #   saml      the downstream provider pins no certificate: it reads the upstream descriptor (useMetadataDescriptorUrl); control: a provider
 #             pointed at ANOTHER realm's descriptor does not sign a user in and creates no user; the value is never printed
-#   subgroup  the federated users land in the SUBGROUPS /tenants/test and /tenants/other of the downstream realm (groups[].children, KOG >= 0.27.0),
-#             exactly and NOT in /tenants itself; the groups claim of the downstream portal client carries the full path, so the portal's allowedGroups
-#             [/tenants/test] admits team-a users and refuses (by claim) a user without the upstream group
+#   subgroup  the federated users land in the SUBGROUPS /tenants/test and /tenants/other of the downstream realm (groups[].children, KOG >= 0.27.0)
+#             AND in /tenants itself, through ONE regex mapper per provider (^(team-a|team-b)$): the groups claim of the downstream portal
+#             client is exactly ["/tenants","/tenants/test"] (team-a) or ["/tenants","/tenants/other"] (team-b); a user in an unmapped group,
+#             in no group, or in team-a-ext (anchoring control) gets []; FORCE: a user taken out of team-a upstream gets [] at the next sign-in
 #   <proto>   for oidc and saml: before any login the downstream user does not exist; a wrong password does not reach the
 #             application and creates no downstream user (control); the right one does, the downstream user carries the upstream
 #             email, first and last name, is in the downstream group its upstream group maps to and NOT in the other, has NO
@@ -253,10 +254,11 @@ groups:
   - name: team-a
   - name: team-b
   - name: team-c
+  - name: team-a-ext
 users:
 YAML
 for p in oidc saml; do
-  for t in a:team-a b:team-b c:team-c none:; do
+  for t in a:team-a b:team-b c:team-c ext:team-a-ext none:; do
     u=$p-${t%%:*}; g=${t#*:}
     {
       echo "  - username: $u"
@@ -311,13 +313,13 @@ until_cmd 60 5 kc -n $NS get secret downstream-broker-oidc && pass "secret: the 
 step "up: the realm, groups, users and clients are in Keycloak as declared"
 [ "$(api GET /$UP | jq -r .realm)" = $UP ] && pass "up: realm $UP exists" || fail "up: realm $UP missing"
 [ "$(api GET /never-declared -o /dev/null -w '%{http_code}')" = 404 ] && pass "up: control: a realm never declared does not exist (404)" || fail "up: control: never-declared answered otherwise"
-api GET /$UP/groups | jq -e '[.[].name] | sort == ["team-a","team-b","team-c"]' >/dev/null && pass "up: groups are exactly team-a, team-b, team-c" || fail "up: groups are $(api GET /$UP/groups | jq -c '[.[].name]')"
+api GET /$UP/groups | jq -e '[.[].name] | sort == ["team-a","team-a-ext","team-b","team-c"]' >/dev/null && pass "up: groups are exactly team-a, team-a-ext, team-b, team-c" || fail "up: groups are $(api GET /$UP/groups | jq -c '[.[].name]')"
 uid() { api GET "/$1/users?username=$2&exact=true" | jq -r '.[0].id // empty'; }
 ugroups() { api GET "/$1/users/$2/groups" | jq -c '[.[].path] | sort'; }
 ucreds() { api GET "/$1/users/$2/credentials" | jq -c '[.[].type]'; }
-for u in oidc-a oidc-b oidc-c oidc-none saml-a saml-b saml-c saml-none; do
+for u in oidc-a oidc-b oidc-c oidc-ext oidc-none saml-a saml-b saml-c saml-ext saml-none; do
   id=$(uid $UP $u); [ -n "$id" ] || { fail "up: user $u missing"; continue; }
-  case ${u#*-} in a) want='["/team-a"]';; b) want='["/team-b"]';; c) want='["/team-c"]';; none) want='[]';; esac
+  case ${u#*-} in a) want='["/team-a"]';; b) want='["/team-b"]';; c) want='["/team-c"]';; ext) want='["/team-a-ext"]';; none) want='[]';; esac
   [ "$(ugroups $UP $id)" = "$want" ] && pass "up: $u is in exactly $want" || fail "up: $u groups are $(ugroups $UP $id), want $want"
   [ "$(ucreds $UP $id)" = '[]' ] && pass "up: $u has NO credential (the chart carries none)" || fail "up: $u has credentials: $(ucreds $UP $id)"
   api GET /$UP/users/$id | jq -e --arg u $u '.email == ($u + "@example.invalid") and .emailVerified == true and .enabled == true' >/dev/null && pass "up: $u has its email, verified, enabled" || fail "up: $u attributes wrong"
@@ -401,7 +403,7 @@ parentClient:
   name: Downstream application
   redirectUris:
     - $CALLBACK
-# The federated users land in SUBGROUPS of tenants: team-a in /tenants/test, team-b in /tenants/other. Full paths in the groups claim.
+# The federated users land in /tenants and in a SUBGROUP: team-a in /tenants/test, team-b in /tenants/other. Full paths in the groups claim.
 groupsFullPath: true
 groups:
   - name: tenants
@@ -429,6 +431,15 @@ identityProviders:
       validateSignature: true
       defaultScope: openid email profile
     mappers:
+      # ONE mapper for /tenants per provider: a regex over the upstream groups. See the README for why not one per team.
+      - name: tenants-membership
+        type: oidc-advanced-group-idp-mapper
+        syncMode: FORCE
+        group: tenants
+        regex: true
+        claims:
+          - key: groups
+            value: "^(team-a|team-b)$"
       - name: team-a-to-group
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
@@ -464,6 +475,14 @@ identityProviders:
       useMetadataDescriptorUrl: "true"
       metadataDescriptorUrl: $UPSTREAM_URL/realms/$UP/protocol/saml/descriptor
     mappers:
+      - name: tenants-membership
+        type: saml-advanced-group-idp-mapper
+        syncMode: FORCE
+        group: tenants
+        regex: true
+        attributes:
+          - key: groups
+            value: "^(team-a|team-b)$"
       - name: team-a-to-group
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
@@ -537,7 +556,7 @@ done
 
 # ---------------------------------------------------------------------------------------------------------------------------------
 step "passwords: set here, in the test only, generated and never printed"
-for u in oidc-a oidc-b oidc-c oidc-none saml-a saml-b saml-c saml-none; do
+for u in oidc-a oidc-b oidc-c oidc-ext oidc-none saml-a saml-b saml-c saml-ext saml-none; do
   gen > $WK/pw-$u
   jq -n --rawfile v $WK/pw-$u '{type:"password",temporary:false,value:$v}' > $WK/pw-$u.json
   code=$(api PUT /$UP/users/$(uid $UP $u)/reset-password --data-binary @$WK/pw-$u.json -o /dev/null -w '%{http_code}'); rm -f $WK/pw-$u.json
@@ -585,6 +604,7 @@ drive() { # drive IDP USER PASSWORDFILE -> RESULT=callback | loginerror | stuck 
 dn_id() { uid $DN "$1"; }
 dn_idps() { api GET "/$DN/users/$1/federated-identity" | jq -c '[.[].identityProvider] | sort'; }
 dn_groups() { ugroups $DN "$1"; }
+is_member() { local g; g=$(gid "${1#/}"); [ -n "$g" ] && api GET "/$DN/groups/$g/members?max=500" | jq -r --arg i "$2" 'any(.[]; .id == $i)' || echo missing; }
 claims() { local p; p=$(printf %s "$1" | cut -d. -f2 | tr '_-' '/+'); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; printf %s "$p" | base64 -d 2>/dev/null; }
 # the downstream portal client's groups claim for the sign-in just driven (the code exchange; no token is printed)
 id_groups() {
@@ -603,9 +623,9 @@ proto_arm() { # proto_arm PROTO IDP
   drive $idp $u $WK/wrong-pw
   [ "$RESULT" = loginerror ] && pass "$p: control: a wrong upstream password does not reach the application (login form shown again: '$LAST_PAGE_ERR')" || fail "$p: control: wrong password gave RESULT=$RESULT"
   [ -z "$(dn_id $u)" ] && pass "$p: control: the wrong-password attempt created no downstream user" || fail "$p: control: a downstream user $u exists after a failed login"
-  for t in a b c none; do
+  for t in a b c ext none; do
     u=$p-$t
-    case $t in a) want='["/tenants/test"]';; b) want='["/tenants/other"]';; *) want='[]';; esac
+    case $t in a) want='["/tenants","/tenants/test"]';; b) want='["/tenants","/tenants/other"]';; *) want='[]';; esac
     drive $idp $u $WK/pw-$u
     [ "$RESULT" = callback ] && pass "$p: $u signed in through $idp and was sent back to the application" || { fail "$p: $u sign-in ended RESULT=$RESULT ($LAST_PAGE_ERR)"; continue; }
     id=$(dn_id $u)
@@ -614,15 +634,43 @@ proto_arm() { # proto_arm PROTO IDP
     [ "$(dn_idps $id)" = "[\"$idp\"]" ] && pass "$p: $u has a federated identity link to $idp and no other" || fail "$p: $u links $(dn_idps $id)"
     [ "$(dn_groups $id)" = "$want" ] && pass "$p: $u lands in exactly $want" || fail "$p: $u groups are $(dn_groups $id), want $want"
     gc=$(id_groups)
-    [ "$gc" = "$want" ] && pass "$p: $u's token for the downstream portal client carries groups $want (allowedGroups [/tenants/test] would $([ "$t" = a ] && echo admit || echo refuse) it: the sign-in lands at Keycloak, the refusal is the portal's, by claim)" || fail "$p: $u token groups claim is $gc, want $want"
+    [ "$gc" = "$want" ] && pass "$p: $u's token for the downstream portal client carries groups $want (an allowedGroups of [/tenants] would $([ "$want" = '[]' ] && echo refuse || echo admit) it: the sign-in lands at Keycloak, the refusal is the portal's, by claim)" || fail "$p: $u token groups claim is $gc, want $want"
     api GET /$DN/users/$id | jq -e --arg u $u --arg p $p --arg t $t '.email == ($u + "@example.invalid") and .firstName == ("First-" + $t) and .lastName == ("Last-" + $p)' >/dev/null \
       && pass "$p: $u carries the upstream email, first and last name" || fail "$p: $u profile is $(api GET /$DN/users/$id | jq -c '{email, firstName, lastName}')"
     [ "$(ucreds $DN $id)" = '[]' ] && pass "$p: $u has NO password credential downstream" || fail "$p: $u has downstream credentials: $(ucreds $DN $id)"
+    local mp mem=ok
+    for mp in /tenants /tenants/test /tenants/other; do
+      want_m=false; case $want in *"\"$mp\""*) want_m=true;; esac
+      [ "$(is_member $mp $id)" = $want_m ] || mem="$mp is_member=$(is_member $mp $id) want $want_m"
+    done
+    [ "$mem" = ok ] && pass "$p: $u: Keycloak membership by group-by-path agrees with the claim for /tenants, /tenants/test and /tenants/other" || fail "$p: $u: membership disagrees: $mem"
     case $t in
-      c) pass "$p: control: $u, in upstream group team-c that nothing maps, is in no downstream group (above: $(dn_groups $id))";;
-      none) pass "$p: control: $u, in no upstream group, is in no downstream group (above: $(dn_groups $id))";;
+      a) pass "$p: PASS-1 team-a user $u: claim and membership are exactly $want";;
+      b) pass "$p: PASS-2 team-b user $u: claim and membership are exactly $want";;
+      c) [ "$(is_member /tenants $id)" = false ] && pass "$p: PASS-3 control: $u, in upstream group team-c that nothing maps, gets [] and is not a member of /tenants" || fail "$p: control: $u is a member of /tenants";;
+      none) [ "$(is_member /tenants $id)" = false ] && pass "$p: PASS-3 control: $u, in no upstream group, gets [] and is not a member of /tenants" || fail "$p: control: $u is a member of /tenants";;
+      ext) [ "$(is_member /tenants $id)" = false ] && pass "$p: PASS-4 anchoring control: $u, in upstream group team-a-ext (contains team-a, is not team-a), gets [] and is not a member of /tenants: the ^...\$ anchors hold" || fail "$p: anchoring control: $u is a member of /tenants";;
     esac
   done
+  force_removal $p $idp
+}
+
+# FORCE: a user who stops being in team-a upstream is taken out of /tenants and /tenants/test at the next sign-in, and back in when restored.
+force_removal() { # force_removal PROTO IDP
+  local p=$1 idp=$2 u=$1-a uu g gc id
+  step "$p: FORCE removal: $u leaves upstream team-a, signs in again, then is restored"
+  uu=$(uid $UP $u); g=$(api GET /$UP/group-by-path/team-a | jq -r .id)
+  [ -n "$uu" ] && [ -n "$g" ] && [ "$g" != null ] || { fail "$p: force: cannot resolve $u or upstream team-a"; return; }
+  [ "$(api DELETE /$UP/users/$uu/groups/$g -o /dev/null -w '%{http_code}')" = 204 ] || { fail "$p: force: removing $u from upstream team-a failed"; return; }
+  [ "$(ugroups $UP $uu)" = '[]' ] || fail "$p: force: $u is still in an upstream group: $(ugroups $UP $uu)"
+  drive $idp $u $WK/pw-$u
+  [ "$RESULT" = callback ] || { fail "$p: force: $u sign-in ended RESULT=$RESULT"; api PUT /$UP/users/$uu/groups/$g -d "" -o /dev/null; return; }
+  id=$(dn_id $u); gc=$(id_groups)
+  [ "$gc" = '[]' ] && [ "$(dn_groups $id)" = '[]' ] && pass "$p: PASS-5 FORCE removal: $u, out of upstream team-a, signs in again and the claim is [] (downstream groups $(dn_groups $id))" || fail "$p: FORCE removal: claim $gc, downstream groups $(dn_groups $id), want []"
+  [ "$(api PUT /$UP/users/$uu/groups/$g -d "" -o /dev/null -w '%{http_code}')" = 204 ] || { fail "$p: force: restoring $u failed"; return; }
+  drive $idp $u $WK/pw-$u
+  gc=$(id_groups)
+  [ "$RESULT" = callback ] && [ "$gc" = '["/tenants","/tenants/test"]' ] && pass "$p: PASS-5b FORCE restore: $u, back in upstream team-a, gets [\"/tenants\",\"/tenants/test\"] again" || fail "$p: FORCE restore: RESULT=$RESULT claim $gc"
 }
 step "saml: control: a provider whose descriptor URL is ANOTHER realm's refuses the upstream's assertion"
 api GET /$DN/identity-provider/instances/upstream-saml | jq -e '.config.useMetadataDescriptorUrl == "true" and (.config.signingCertificate // "") == ""' >/dev/null \
