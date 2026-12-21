@@ -60,7 +60,7 @@ cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
-    kc -n $NS get restdefinition,keycloakrealms,keycloakgroups,keycloakusers,keycloakclients,keycloakidentityproviders,keycloakidentityprovidermappers,externalsecret,password.generators.external-secrets.io -o yaml 2>&1 \
+    kc -n $NS get restdefinition,keycloakrealms,keycloakgroups,keycloaksubgroups,keycloakusers,keycloakclients,keycloakidentityproviders,keycloakidentityprovidermappers,externalsecret,password.generators.external-secrets.io -o yaml 2>&1 \
       | sed -E 's/(password|secret|signingCertificate)[^ ]*: .*/\1: [redacted]/I' > "$OUT/crs.yaml"
     for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-controller$'); do
       kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
@@ -518,9 +518,19 @@ hm install dn $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/dn-values
 REL=dn
 all_ready keycloakrealms keycloakgroups keycloaksubgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
 # A child converges at the controller's resync, not at Ready of its parent: wait for the state itself (10 minutes, above the resync).
-subs_ok() { api GET /$DN/groups | jq -e '[.[] | select(.name == "tenants") | .subGroups[].path] | sort == ["/tenants/other","/tenants/test"]' >/dev/null; }
-until_cmd 120 5 subs_ok \
-  && pass "exist: the downstream realm has /tenants with the subgroups /tenants/test and /tenants/other (declared by groups[].children)" || fail "exist: downstream subgroups are $(api GET /$DN/groups | jq -c '[.[] | {name, s: [.subGroups[]?.path]}]')"
+# Keycloak's group list returns only subGroupCount, so a subgroup is looked up by its path.
+gid() { api GET "/$DN/group-by-path/$1" | jq -r '.id // empty'; }
+subs_ok() { [ -n "$(gid tenants/test)" ] && [ -n "$(gid tenants/other)" ]; }
+until_cmd 120 5 subs_ok && pass "exist: /tenants/test and /tenants/other exist in the downstream realm (group-by-path; declared by groups[].children)" || fail "exist: a downstream subgroup is missing (test '$(gid tenants/test)', other '$(gid tenants/other)')"
+api GET "/$DN/group-by-path/tenants/never" -o /dev/null -w '%{http_code}' | grep -qx 404 && pass "exist: control: /tenants/never, never declared, is not in the downstream realm (404)" || fail "exist: control: /tenants/never answered otherwise"
+SGJ=$(kc -n $NS get keycloaksubgroups.$CRDG -l app.kubernetes.io/instance=dn -o json)
+[ "$(echo "$SGJ" | jq '.items | length')" = 2 ] && pass "exist: two KeycloakSubGroup CRs rendered by the downstream chart" || fail "exist: KeycloakSubGroup CRs: $(echo "$SGJ" | jq '.items | length')"
+echo "$SGJ" | jq -e '[.items[] | (.status.conditions // [])[] | select(.type == "Ready") | .status] | length == 2 and all(. == "True")' >/dev/null \
+  && pass "exist: each KeycloakSubGroup CR is Ready" || fail "exist: a KeycloakSubGroup CR is not Ready: $(echo "$SGJ" | jq -c '[.items[] | {n: .metadata.name, c: [.status.conditions[]? | {type, status}]}]')"
+echo "$SGJ" | jq -e '[.items[] | .status.found] | length == 2 and all(. == true)' >/dev/null \
+  && pass "exist: each KeycloakSubGroup CR has status.found true" || fail "exist: status.found of the KeycloakSubGroup CRs is $(echo "$SGJ" | jq -c '[.items[] | .status.found]')"
+[ "$(echo "$SGJ" | jq -c '[.items[].status.id] | sort')" = "$(printf '%s\n' "$(gid tenants/test)" "$(gid tenants/other)" | jq -R . | jq -sc 'sort')" ] \
+  && pass "exist: the CRs' status.id are exactly the ids Keycloak holds for /tenants/test and /tenants/other" || fail "exist: the CRs' status.id differ from Keycloak's ids"
 for a in upstream-oidc:oidc upstream-saml:saml other-saml:saml; do
   [ "$(api GET /$DN/identity-provider/instances/${a%%:*} | jq -r .providerId)" = "${a##*:}" ] && pass "exist: downstream IdP ${a%%:*} has providerId ${a##*:}" || fail "exist: downstream IdP ${a%%:*} missing"
 done
