@@ -208,9 +208,9 @@ delete the realm and its users; it also means that removing a user from `users[]
 `deletionPolicy: delete` to remove a user, a downstream or the whole realm by removing it from values or uninstalling. The four
 Configurations are kept on uninstall (the resources' finalizers authenticate through them).
 
-The same holds for memberships: removing a group from a user's `groups` removes the `KeycloakUserGroupMembership` resource, but the user stays
-in the Keycloak group unless `deletionPolicy: delete` is set. Revoking access by editing values therefore needs `delete`; the e2e proves it
-(removal and restore by `helm upgrade`, with a 100 s hold showing nothing re-adds the membership).
+Memberships are the exception: they grant access, so a `KeycloakUserGroupMembership` always deletes, whatever `deletionPolicy` says. Removing a
+group from a user's `groups` revokes it in Keycloak (the user and the group stay); this fails closed. Since 0.1.0 this is a behaviour change
+for releases that relied on `orphan` to keep memberships. The e2e proves it on the default policy.
 
 ## Values
 
@@ -221,7 +221,7 @@ refused.
 | --- | --- | --- |
 | `global` | | Injected by Krateo's chart-inspector. |
 | `resourceGroup` | `keycloak.ogen.krateo.io` | The API group the KOG generates its kinds in. |
-| `deletionPolicy` | `orphan` | `orphan` or `delete`: what deleting a resource does in Keycloak. |
+| `deletionPolicy` | `orphan` | `orphan` or `delete`: what deleting a resource does in Keycloak (group memberships always delete). |
 | `groupsFullPath` | `false` | Group claims and attributes carry the bare name (`false`) or the full path (`true`). |
 | `configuration` | | How the KOG controllers authenticate. |
 | `configuration.create` | `true` | Render the four Configurations; `false` uses existing ones under the same name. |

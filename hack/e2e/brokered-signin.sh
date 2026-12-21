@@ -243,8 +243,6 @@ kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",ki
 # ---------------------------------------------------------------------------------------------------------------------------------
 step "the upstream realm: THIS chart, from the working tree"
 cat > $WK/up-values.yaml <<YAML
-# Revoking a membership by removing it from values needs delete (the default orphan keeps the Keycloak membership); see the FORCE test.
-deletionPolicy: delete
 realm:
   name: $UP
   displayName: Upstream identity provider
@@ -659,8 +657,8 @@ proto_arm() { # proto_arm PROTO IDP
 
 # FORCE: a user who stops being in team-a upstream is taken out of /tenants and /tenants/test at the next sign-in, and back in when restored.
 # The upstream membership is owned by the chart (users[].groups -> KeycloakUserGroupMembership, which re-joins what is removed by hand), so the
-# test changes it the way an operator does: helm upgrade with the FULL values file, group removed from that user. Revoking needs
-# deletionPolicy: delete (the e2e release sets it); with the default orphan the CR goes and the Keycloak membership stays.
+# test changes it the way an operator does: helm upgrade with the FULL values file, group removed from that user, on the DEFAULT deletionPolicy
+# (orphan): memberships grant access, so the chart always deletes them.
 stable_groups() { local a b; a=$(ugroups $UP "$1"); sleep 3; b=$(ugroups $UP "$1"); [ "$a" = "$2" ] && [ "$b" = "$2" ]; }
 ugm_absent() { kc -n $NS get keycloakusergroupmemberships.$CRDG -o json | jq -e --arg u "$1" '[.items[] | select(.spec.username == $u and .spec.group == "/team-a")] | length == 0' >/dev/null; }
 ugm_ready() { local n; n=$(kc -n $NS get keycloakusergroupmemberships.$CRDG -o json | jq -r --arg u "$1" '.items[] | select(.spec.username == $u and .spec.group == "/team-a") | .metadata.name'); [ -n "$n" ] && ready keycloakusergroupmemberships.$CRDG $n; }
@@ -679,6 +677,7 @@ PY
   hm upgrade up $WK/pull/keycloak-upstream-realm-0.0.0-ci.tgz -n $NS -f $WK/up-values-$u.yaml > $WK/up-upgrade.log 2>&1 && pass "$p: force: helm upgrade with team-a removed from $u (full values file)" || { fail "$p: force: helm upgrade failed"; tail -20 $WK/up-upgrade.log; return; }
   until_cmd 60 5 ugm_absent $u && pass "$p: force: the KeycloakUserGroupMembership CR of $u in team-a is gone" || { fail "$p: force: the membership CR still exists"; return; }
   until_cmd 60 5 stable_groups $uu '[]' && pass "$p: force: the upstream Admin API shows $u in no group (two consecutive reads)" || { fail "$p: force: upstream groups of $u are $(ugroups $UP $uu), want []"; return; }
+  [ -n "$(uid $UP $u)" ] && [ -n "$(api GET /$UP/group-by-path/team-a | jq -r '.id // empty')" ] && pass "$p: force: control: the upstream user $u and the group team-a still exist (only the membership went, deletionPolicy orphan)" || fail "$p: force: control: the user or team-a vanished"
   sleep 100
   [ "$(ugroups $UP $uu)" = '[]' ] && ugm_absent $u && pass "$p: force: after a 100 s hold nothing re-added the membership (still no CR, still no group)" || { fail "$p: force: after the hold $u is in $(ugroups $UP $uu)"; return; }
   drive $idp $u $WK/pw-$u
