@@ -432,7 +432,7 @@ identityProviders:
       defaultScope: openid email profile
     mappers:
       # ONE mapper for /tenants per provider: a regex over the upstream groups. See the README for why not one per team.
-      - name: tenants-membership
+      - name: ancestor-tenants
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
         group: tenants
@@ -475,7 +475,7 @@ identityProviders:
       useMetadataDescriptorUrl: "true"
       metadataDescriptorUrl: $UPSTREAM_URL/realms/$UP/protocol/saml/descriptor
     mappers:
-      - name: tenants-membership
+      - name: ancestor-tenants
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
         group: tenants

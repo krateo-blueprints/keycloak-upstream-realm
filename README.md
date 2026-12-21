@@ -89,7 +89,7 @@ identityProviders:
       validateSignature: true
       defaultScope: openid email profile
     mappers:
-      - name: tenants-membership     # ONE mapper for the parent group: a regex over every upstream group that grants access
+      - name: ancestor-tenants     # ONE mapper for the parent group: a regex over every upstream group that grants access
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
         group: tenants
@@ -120,7 +120,7 @@ identityProviders:
       useMetadataDescriptorUrl: "true"
       metadataDescriptorUrl: https://idp.example.invalid/realms/idp/protocol/saml/descriptor
     mappers:
-      - name: tenants-membership     # ONE mapper for the parent group: a regex over every upstream group that grants access
+      - name: ancestor-tenants     # ONE mapper for the parent group: a regex over every upstream group that grants access
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
         group: tenants
