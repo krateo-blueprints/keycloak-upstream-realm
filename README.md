@@ -89,12 +89,20 @@ identityProviders:
       validateSignature: true
       defaultScope: openid email profile
     mappers:
-      - name: team-a-to-group
+      - name: ancestor-tenants     # ONE mapper for the parent group: a regex over every upstream group that grants access
         type: oidc-advanced-group-idp-mapper
         syncMode: FORCE
-        group: some-downstream-group
+        group: tenants
+        regex: true
         claims:
           - key: groups              # = downstreams[].oidc.groupsClaim
+            value: "^(team-a|team-b)$"
+      - name: team-a-to-group        # one mapper per team for its subgroup
+        type: oidc-advanced-group-idp-mapper
+        syncMode: FORCE
+        group: /tenants/test
+        claims:
+          - key: groups
             value: team-a            # the upstream group (a full path when groupsFullPath is true)
   - alias: idp-saml                  # = downstreams[].saml.alias (default <realm.name>-saml)
     providerId: saml
@@ -112,12 +120,20 @@ identityProviders:
       useMetadataDescriptorUrl: "true"
       metadataDescriptorUrl: https://idp.example.invalid/realms/idp/protocol/saml/descriptor
     mappers:
-      - name: team-a-to-group
+      - name: ancestor-tenants     # ONE mapper for the parent group: a regex over every upstream group that grants access
         type: saml-advanced-group-idp-mapper
         syncMode: FORCE
-        group: some-downstream-group
+        group: tenants
+        regex: true
         attributes:
           - key: groups              # = downstreams[].saml.groupsAttribute
+            value: "^(team-a|team-b)$"
+      - name: team-a-to-group        # one mapper per team for its subgroup
+        type: saml-advanced-group-idp-mapper
+        syncMode: FORCE
+        group: /tenants/test
+        attributes:
+          - key: groups
             value: team-a
       - name: import-email           # first and last name: the same with attribute and user.attribute firstName / lastName
         type: saml-user-attribute-idp-mapper
@@ -126,6 +142,20 @@ identityProviders:
           attribute.name: email
           user.attribute: email
 ```
+
+### Parent and subgroup membership: one regex mapper for the parent
+
+Consumers that match group strings exactly (Kubernetes RBAC `Group` subjects, a portal's allow and deny lists) need a federated
+user to be an explicit member of both the parent (`/tenants`) and the team's subgroup (`/tenants/test`): the claim is then
+`["/tenants","/tenants/test"]`. A user whose upstream groups map to nothing is in neither, so the claim is `[]` and a portal that
+requires `/tenants` refuses them (fail closed). The parent is granted by a single mapper per provider whose `regex: true` value
+lists every granting upstream group, rather than one `/tenants` mapper per team. With `syncMode: FORCE` each mapper naming a group
+also removes the user from it when its own claim does not match, so the mapper set must give one verdict per group; Keycloak 26
+guards against two mappers fighting (a mapper that has already joined the group in this sign-in stops later ones from leaving it),
+but that guard is order-dependent bookkeeping, and one regex states the rule where a reader can see it. The regex matches the
+whole value (`String.matches`; the `^...$` anchors are for the reader) and any one value of a multi-valued claim or attribute
+is enough, so `team-a-ext` does not match `^(team-a|team-b)$`. Removing a user from the upstream group removes them from both
+groups at their next sign-in. CI proves all of this on both protocols.
 
 Three things must agree between the two charts: the client id (OIDC) or entity id (SAML), the broker endpoint
 (`<baseUrl>/realms/<realm>/broker/<alias>/endpoint`, which this chart derives from `baseUrl`, `realm` and the alias), and, for
@@ -178,6 +208,10 @@ delete the realm and its users; it also means that removing a user from `users[]
 `deletionPolicy: delete` to remove a user, a downstream or the whole realm by removing it from values or uninstalling. The four
 Configurations are kept on uninstall (the resources' finalizers authenticate through them).
 
+Memberships are the exception: they grant access, so a `KeycloakUserGroupMembership` always deletes, whatever `deletionPolicy` says. Removing a
+group from a user's `groups` revokes it in Keycloak (the user and the group stay); this fails closed. This changed after 0.1.0: in 0.1.0 a membership
+followed `deletionPolicy`, so under the default `orphan` a group removed from values stayed in Keycloak. The e2e proves the new rule on the default policy.
+
 ## Values
 
 Every key. Defaults are in [values.yaml](helm/keycloak-upstream-realm/values.yaml); the schema is closed, so an unknown key is
@@ -187,7 +221,7 @@ refused.
 | --- | --- | --- |
 | `global` | | Injected by Krateo's chart-inspector. |
 | `resourceGroup` | `keycloak.ogen.krateo.io` | The API group the KOG generates its kinds in. |
-| `deletionPolicy` | `orphan` | `orphan` or `delete`: what deleting a resource does in Keycloak. |
+| `deletionPolicy` | `orphan` | `orphan` or `delete`: what deleting a resource does in Keycloak (group memberships always delete). |
 | `groupsFullPath` | `false` | Group claims and attributes carry the bare name (`false`) or the full path (`true`). |
 | `configuration` | | How the KOG controllers authenticate. |
 | `configuration.create` | `true` | Render the four Configurations; `false` uses existing ones under the same name. |

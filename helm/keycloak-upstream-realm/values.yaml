@@ -13,7 +13,8 @@ resourceGroup: keycloak.ogen.krateo.io
 # `orphan` (default): the Kubernetes object goes, the realm, its groups, users and clients stay in Keycloak untouched, so a mistaken
 # uninstall or prune can never wipe the realm and every user in it. A reinstall adopts them again. `delete`: Keycloak objects are
 # deleted with their resources (set it explicitly to decommission the realm, or to remove a user or a downstream by removing it
-# from values). Applied as krateo.io/deletion-policy to every KOG resource this chart renders.
+# from values). Applied as krateo.io/deletion-policy to every KOG resource this chart renders EXCEPT the group memberships
+# (users[].groups): those grant access, so they always delete: removing a group from a user revokes it in Keycloak.
 deletionPolicy: orphan
 
 # The shape of every group-membership claim and attribute this chart's clients emit: false (default) = the group's bare name

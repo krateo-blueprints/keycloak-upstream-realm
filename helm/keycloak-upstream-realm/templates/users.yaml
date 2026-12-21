@@ -44,7 +44,7 @@ metadata:
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
   annotations:
-    {{- include "ur.deletionPolicy" $ | nindent 4 }}
+    {{- include "ur.membershipDeletionPolicy" $ | nindent 4 }}
 spec:
   {{- include "ur.configurationRef" $ | nindent 2 }}
   realm: {{ $v.realm.name | quote }}

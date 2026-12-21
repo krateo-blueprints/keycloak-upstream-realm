@@ -4,7 +4,8 @@
 CONFIGURATIONS the Configurations carry helm.sh/resource-policy: keep (the resources' finalizers delete their Keycloak objects
                through them: removed in the same pass as the resources, every delete would fail forever); configuration.create=false
                renders none; configuration.name is what every resource's configurationRef names.
-DELETION       the default is orphan on every KOG resource, deletionPolicy=delete is delete on every one, and nothing else.
+DELETION       the default is orphan on every KOG resource except the group memberships, which are delete under either value
+               (they grant access: removing one from values revokes it); deletionPolicy=delete is delete on every one.
 SECRETS        the generated-secret objects keep; no KOG resource carries helm.sh/resource-policy (users are not kept: removing one
                from values must be able to remove it, under deletionPolicy delete).
 SELF-TEST      stripping `keep` from a Configuration, and a resource with the wrong policy, are each flagged.
@@ -36,8 +37,9 @@ def problems(docs, policy="orphan", created=True):
     for d in docs:
         if d["kind"].startswith("Keycloak") and not d["kind"].endswith("Configuration"):
             a = d["metadata"].get("annotations", {})
-            if a.get("krateo.io/deletion-policy") != policy:
-                out.append(f"{d['kind']}/{d['metadata']['name']}: deletion policy {a.get('krateo.io/deletion-policy')!r}, want {policy!r}")
+            want = "delete" if d["kind"] == "KeycloakUserGroupMembership" else policy
+            if a.get("krateo.io/deletion-policy") != want:
+                out.append(f"{d['kind']}/{d['metadata']['name']}: deletion policy {a.get('krateo.io/deletion-policy')!r}, want {want!r}")
             if "helm.sh/resource-policy" in a:
                 out.append(f"{d['kind']}/{d['metadata']['name']}: carries helm.sh/resource-policy")
     return out
@@ -52,6 +54,14 @@ mut = json.loads(json.dumps(docs))
 next(d for d in mut if d["kind"] == "KeycloakRealm")["metadata"]["annotations"]["krateo.io/deletion-policy"] = "delete"
 if not problems(mut):
     err("self-test: a wrong deletion policy was NOT flagged")
+mut = json.loads(json.dumps(docs))
+next(d for d in mut if d["kind"] == "KeycloakUserGroupMembership")["metadata"]["annotations"]["krateo.io/deletion-policy"] = "orphan"
+if not problems(mut):
+    err("self-test: an orphan membership was NOT flagged")
+for pol in ("orphan", "delete"):
+    ms = [d for d in lib.render(["--set", "deletionPolicy=" + pol]) if d["kind"] == "KeycloakUserGroupMembership"]
+    if not ms or any(m["metadata"]["annotations"]["krateo.io/deletion-policy"] != "delete" for m in ms):
+        err(f"memberships under deletionPolicy={pol}: not all delete ({len(ms)} rendered)")
 for e in problems(docs):
     err(e)
 for e in problems(lib.render(["--set", "deletionPolicy=delete"]), "delete"):
