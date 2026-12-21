@@ -243,6 +243,8 @@ kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",ki
 # ---------------------------------------------------------------------------------------------------------------------------------
 step "the upstream realm: THIS chart, from the working tree"
 cat > $WK/up-values.yaml <<YAML
+# Revoking a membership by removing it from values needs delete (the default orphan keeps the Keycloak membership); see the FORCE test.
+deletionPolicy: delete
 realm:
   name: $UP
   displayName: Upstream identity provider
@@ -656,21 +658,39 @@ proto_arm() { # proto_arm PROTO IDP
 }
 
 # FORCE: a user who stops being in team-a upstream is taken out of /tenants and /tenants/test at the next sign-in, and back in when restored.
+# The upstream membership is owned by the chart (users[].groups -> KeycloakUserGroupMembership, which re-joins what is removed by hand), so the
+# test changes it the way an operator does: helm upgrade with the FULL values file, group removed from that user. Revoking needs
+# deletionPolicy: delete (the e2e release sets it); with the default orphan the CR goes and the Keycloak membership stays.
+stable_groups() { local a b; a=$(ugroups $UP "$1"); sleep 3; b=$(ugroups $UP "$1"); [ "$a" = "$2" ] && [ "$b" = "$2" ]; }
+ugm_absent() { kc -n $NS get keycloakusergroupmemberships.$CRDG -o json | jq -e --arg u "$1" '[.items[] | select(.spec.username == $u and .spec.group == "/team-a")] | length == 0' >/dev/null; }
+ugm_ready() { local n; n=$(kc -n $NS get keycloakusergroupmemberships.$CRDG -o json | jq -r --arg u "$1" '.items[] | select(.spec.username == $u and .spec.group == "/team-a") | .metadata.name'); [ -n "$n" ] && ready keycloakusergroupmemberships.$CRDG $n; }
 force_removal() { # force_removal PROTO IDP
-  local p=$1 idp=$2 u=$1-a uu g gc id
-  step "$p: FORCE removal: $u leaves upstream team-a, signs in again, then is restored"
-  uu=$(uid $UP $u); g=$(api GET /$UP/group-by-path/team-a | jq -r .id)
-  [ -n "$uu" ] && [ -n "$g" ] && [ "$g" != null ] || { fail "$p: force: cannot resolve $u or upstream team-a"; return; }
-  [ "$(api DELETE /$UP/users/$uu/groups/$g -o /dev/null -w '%{http_code}')" = 204 ] || { fail "$p: force: removing $u from upstream team-a failed"; return; }
-  [ "$(ugroups $UP $uu)" = '[]' ] || fail "$p: force: $u is still in an upstream group: $(ugroups $UP $uu)"
+  local p=$1 idp=$2 u=$1-a uu gc id
+  step "$p: FORCE removal: helm upgrade takes $u out of upstream team-a, they sign in again, then helm upgrade restores it"
+  uu=$(uid $UP $u); [ -n "$uu" ] || { fail "$p: force: cannot resolve $u"; return; }
+  python3 - $WK/up-values.yaml $WK/up-values-$u.yaml $u <<'PY'
+import sys, yaml
+v = yaml.safe_load(open(sys.argv[1]))
+hit = [x for x in v["users"] if x["username"] == sys.argv[3]]
+assert len(hit) == 1 and hit[0]["groups"] == ["/team-a"], hit
+hit[0]["groups"] = []
+yaml.safe_dump(v, open(sys.argv[2], "w"))
+PY
+  hm upgrade up $WK/pull/keycloak-upstream-realm-0.0.0-ci.tgz -n $NS -f $WK/up-values-$u.yaml > $WK/up-upgrade.log 2>&1 && pass "$p: force: helm upgrade with team-a removed from $u (full values file)" || { fail "$p: force: helm upgrade failed"; tail -20 $WK/up-upgrade.log; return; }
+  until_cmd 60 5 ugm_absent $u && pass "$p: force: the KeycloakUserGroupMembership CR of $u in team-a is gone" || { fail "$p: force: the membership CR still exists"; return; }
+  until_cmd 60 5 stable_groups $uu '[]' && pass "$p: force: the upstream Admin API shows $u in no group (two consecutive reads)" || { fail "$p: force: upstream groups of $u are $(ugroups $UP $uu), want []"; return; }
+  sleep 100
+  [ "$(ugroups $UP $uu)" = '[]' ] && ugm_absent $u && pass "$p: force: after a 100 s hold nothing re-added the membership (still no CR, still no group)" || { fail "$p: force: after the hold $u is in $(ugroups $UP $uu)"; return; }
   drive $idp $u $WK/pw-$u
-  [ "$RESULT" = callback ] || { fail "$p: force: $u sign-in ended RESULT=$RESULT"; api PUT /$UP/users/$uu/groups/$g -d "" -o /dev/null; return; }
+  [ "$RESULT" = callback ] || { fail "$p: force: $u sign-in ended RESULT=$RESULT"; return; }
   id=$(dn_id $u); gc=$(id_groups)
-  [ "$gc" = '[]' ] && [ "$(dn_groups $id)" = '[]' ] && pass "$p: PASS-5 FORCE removal: $u, out of upstream team-a, signs in again and the claim is [] (downstream groups $(dn_groups $id))" || fail "$p: FORCE removal: claim $gc, downstream groups $(dn_groups $id), want []"
-  [ "$(api PUT /$UP/users/$uu/groups/$g -d "" -o /dev/null -w '%{http_code}')" = 204 ] || { fail "$p: force: restoring $u failed"; return; }
+  [ "$gc" = '[]' ] && [ "$(dn_groups $id)" = '[]' ] && pass "$p: PASS-5 FORCE removal: $u, out of upstream team-a by helm upgrade, signs in again and the claim is [] (downstream groups $(dn_groups $id))" || fail "$p: FORCE removal: claim $gc, downstream groups $(dn_groups $id), want []"
+  hm upgrade up $WK/pull/keycloak-upstream-realm-0.0.0-ci.tgz -n $NS -f $WK/up-values.yaml > $WK/up-upgrade.log 2>&1 && pass "$p: force: helm upgrade with team-a back (full values file)" || { fail "$p: force: restoring helm upgrade failed"; tail -20 $WK/up-upgrade.log; return; }
+  until_cmd 60 5 ugm_ready $u && pass "$p: force: the membership CR of $u in team-a is Ready again" || { fail "$p: force: the restored membership CR is not Ready"; return; }
+  until_cmd 60 5 stable_groups $uu '["/team-a"]' && pass "$p: force: the upstream Admin API shows $u in /team-a (two consecutive reads)" || { fail "$p: force: upstream groups of $u are $(ugroups $UP $uu)"; return; }
   drive $idp $u $WK/pw-$u
   gc=$(id_groups)
-  [ "$RESULT" = callback ] && [ "$gc" = '["/tenants","/tenants/test"]' ] && pass "$p: PASS-5b FORCE restore: $u, back in upstream team-a, gets [\"/tenants\",\"/tenants/test\"] again" || fail "$p: FORCE restore: RESULT=$RESULT claim $gc"
+  [ "$RESULT" = callback ] && [ "$gc" = '["/tenants","/tenants/test"]' ] && pass "$p: PASS-5b FORCE restore: $u, back in upstream team-a by helm upgrade, gets [\"/tenants\",\"/tenants/test\"] again" || fail "$p: FORCE restore: RESULT=$RESULT claim $gc"
 }
 step "saml: control: a provider whose descriptor URL is ANOTHER realm's refuses the upstream's assertion"
 api GET /$DN/identity-provider/instances/upstream-saml | jq -e '.config.useMetadataDescriptorUrl == "true" and (.config.signingCertificate // "") == ""' >/dev/null \

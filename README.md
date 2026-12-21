@@ -208,6 +208,10 @@ delete the realm and its users; it also means that removing a user from `users[]
 `deletionPolicy: delete` to remove a user, a downstream or the whole realm by removing it from values or uninstalling. The four
 Configurations are kept on uninstall (the resources' finalizers authenticate through them).
 
+The same holds for memberships: removing a group from a user's `groups` removes the `KeycloakUserGroupMembership` resource, but the user stays
+in the Keycloak group unless `deletionPolicy: delete` is set. Revoking access by editing values therefore needs `delete`; the e2e proves it
+(removal and restore by `helm upgrade`, with a 100 s hold showing nothing re-adds the membership).
+
 ## Values
 
 Every key. Defaults are in [values.yaml](helm/keycloak-upstream-realm/values.yaml); the schema is closed, so an unknown key is
