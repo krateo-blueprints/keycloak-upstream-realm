@@ -36,9 +36,13 @@ jobs:
           - {kc_chart: "0.10.0", kog: "0.27.0", realm: "0.20.0", oasgen: "1.17.0", authn: "0.61.0", snowplow: "1.12.90", levels: "false"}
           - {kc_chart: "0.4.2", kog: "0.27.0", realm: "0.20.0", oasgen: "1.17.0", authn: "0.61.0", snowplow: "1.12.90", levels: "false"}
           # the downstream realm's own flows with levels: people from a provider sign in and reach the second level
-          - {kc_chart: "0.14.0", kog: "0.30.0", realm: "0.25.0", oasgen: "1.18.0", authn: "0.81.0", snowplow: "1.12.96", levels: "true"}
+          - {kc_chart: "0.14.0", kog: "0.30.0", realm: "feat/levels-after-provider", realm_git: "true", oasgen: "1.18.0", authn: "0.81.0", snowplow: "1.12.96", levels: "true"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: the downstream chart from its repository (a branch, until the release that carries it)
+        if: matrix.realm_git == 'true'
+        run: git clone -q --depth 1 -b "${{ matrix.realm }}" https://github.com/krateo-blueprints/krateo-keycloak-realm.git "$RUNNER_TEMP/realm" && git -C "$RUNNER_TEMP/realm" rev-parse HEAD
 
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
@@ -56,10 +60,11 @@ jobs:
           OUT: ${{ runner.temp }}/out
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
           KOG_VERSION: ${{ inputs.kog_version || matrix.kog }}
-          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || matrix.realm }}
+          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || (matrix.realm_git == 'true' && '0.27.0' || matrix.realm) }}
           OASGEN_VERSION: ${{ matrix.oasgen }}
           AUTHN_VERSION: ${{ matrix.authn }}
           SNOWPLOW_VERSION: ${{ matrix.snowplow }}
+          REALM_CHART_DIR: ${{ matrix.realm_git == 'true' && format('{0}/realm', runner.temp) || '' }}
           DOWNSTREAM_LEVELS: ${{ matrix.levels }}
         run: hack/e2e/brokered-signin.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
 

@@ -629,11 +629,12 @@ id_groups() {
 }
 
 # A critical action of the person whose browser JAR is: the same client asks for acr gold. PAGES = the kinds of pages shown, ACR = the level in the token.
-step_up() { # step_up JAR USER
-  local jar=$1 user=$2 url method=GET i code loc out kind hdr=$WK/hdr page=$WK/page.html body=$WK/body
+# With MAX_AGE the client wants a recent sign-in: then the person takes the provider's button on the sign-in form and signs in there (PAGES: provider-button).
+step_up() { # step_up JAR USER [MAX_AGE IDP]
+  local jar=$1 user=$2 maxage=${3:-} idp=${4:-} url method=GET i code loc out kind hdr=$WK/hdr page=$WK/page.html body=$WK/body
   PAGES=; ACR=none
-  url="$LOCAL/realms/$DN/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&acr_values=gold&code_challenge=$CHALLENGE&code_challenge_method=S256"
-  for i in $(seq 1 12); do
+  url="$LOCAL/realms/$DN/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&acr_values=gold${maxage:+&max_age=$maxage}&code_challenge=$CHALLENGE&code_challenge_method=S256"
+  for i in $(seq 1 25); do
     if [ "$method" = POST ]; then code=$(curl -sS -b $jar -c $jar -o $page -D $hdr -w '%{http_code}' -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @$body "$url")
     else code=$(curl -sS -b $jar -c $jar -o $page -D $hdr -w '%{http_code}' "$url"); fi
     case $code in
@@ -641,9 +642,15 @@ step_up() { # step_up JAR USER
         case "$loc" in "$CALLBACK"*) CODE=$(echo "$loc" | sed -nE 's/.*[?&]code=([^&]*).*/\1/p'); id_groups > /dev/null; ACR=$(claims "$(jq -r '.id_token // empty' $WK/dtok.json)" | jq -r '.acr // "none"'); return;; esac
         case "$loc" in http*) ;; /*) loc="$LOCAL$loc";; esac
         url=$(pub2local "$loc"); method=GET;;
-      200) out=$(BROKER_USER=nobody BROKER_PASS=none TOTP_FILE=$WK/totp-$user python3 "$HERE/form.py" $page $body); kind=$(echo "$out" | jq -r .kind)
-        PAGES="$PAGES${PAGES:+ }$kind"
-        case $kind in totp-setup|otp) ;; *) cp $page "$OUT/step-up-$user-$RANDOM.html"; return;; esac
+      200) out=$(BROKER_USER=$user BROKER_PASS=$(cat $WK/pw-$user) TOTP_FILE=$WK/totp-$user python3 "$HERE/form.py" $page $body); kind=$(echo "$out" | jq -r .kind)
+        # the downstream realm's own sign-in form: never filled in, this person has no password there
+        if [ "$kind" = login ] || [ "$kind" = password ]; then
+          case "$(echo "$out" | jq -r .action)" in */realms/$UP/*) PAGES="$PAGES${PAGES:+ }at-provider"; url=$(pub2local "$(echo "$out" | jq -r .action)"); method=POST; continue;; esac
+          loc=$(echo "$out" | jq -r --arg i "$idp" '.providers[$i] // empty')
+          if [ -n "$maxage" ] && [ -n "$loc" ]; then PAGES="$PAGES${PAGES:+ }provider-button"; case "$loc" in http*) ;; *) loc="$LOCAL$loc";; esac; url=$(pub2local "$loc"); method=GET; continue; fi
+        fi
+        [ "$kind" = autosubmit ] || PAGES="$PAGES${PAGES:+ }$kind"
+        case $kind in totp-setup|otp|autosubmit) ;; *) cp $page "$OUT/step-up-$user-$RANDOM.html"; return;; esac
         url=$(pub2local "$(echo "$out" | jq -r .action)"); method=POST;;
       *) PAGES="$PAGES${PAGES:+ }HTTP$code"; return;;
     esac
@@ -659,6 +666,9 @@ step_up_arm() { # step_up_arm PROTO IDP USER: USER has just signed in through ID
   [ "$RESULT" = callback ] && pass "$p: level: $u signs in through $idp again, with the code app registered" || fail "$p: level: second sign-in of $u ended RESULT=$RESULT ($LAST_PAGE_ERR)"
   step_up $LASTJAR $u
   [ "$PAGES" = otp ] && [ "$ACR" = gold ] && pass "$p: level: the next critical action asks $u for the code only and reaches acr gold" || fail "$p: level: second critical action of $u: pages [$PAGES], acr $ACR"
+  sleep 31; step_up $LASTJAR $u 5 $idp
+  case "$PAGES" in "provider-button otp"|"provider-button at-provider otp") [ "$ACR" = gold ];; *) false;; esac \
+    && pass "$p: level: when the client wants a recent sign-in, $u goes to $idp once more, then gives the code: acr gold ([$PAGES])" || fail "$p: level: with max_age, $u: pages [$PAGES], acr $ACR"
 }
 
 proto_arm() { # proto_arm PROTO IDP

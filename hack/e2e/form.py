@@ -33,9 +33,12 @@ class Page(html.parser.HTMLParser):
         self.done = False
         self.alert_depth = 0
         self.alert = []
+        self.providers = {}
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag == "a" and (a.get("id") or "").startswith("social-"):
+            self.providers[a["id"][len("social-"):]] = a.get("href") or ""
         if tag == "form" and self.action is None:
             self.action = a.get("action", "")
             self.in_form = True
@@ -72,7 +75,7 @@ def with_code(field):
 p = Page()
 p.feed(open(sys.argv[1], encoding="utf-8", errors="replace").read())
 names = {n for n, _, _ in p.fields}
-out = {"kind": "other", "action": p.action or "", "error": " ".join(p.alert)[:200]}
+out = {"kind": "other", "action": p.action or "", "error": " ".join(p.alert)[:200], "providers": p.providers}
 if {"username", "password"} <= names:
     out["kind"] = "login"
     body = []
