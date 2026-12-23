@@ -213,7 +213,7 @@ realm:
       name: idp-smtp           # an existing Secret in the release namespace with the keys username and password
 ```
 
-- Every user of a realm needs a different email address: Keycloak finds the user by the address and refuses a duplicate.
+- Every user of a realm needs a different email address: Keycloak finds the user by the address and refuses a duplicate. Addresses that differ after a plus sign (`person+a@example.invalid`, `person+b@example.invalid`) are different addresses to Keycloak: each user gets exactly their own mail and the accounts stay separate.
 - The link in the mail points at the realm's own host: `realm.attributes.frontendUrl` when set, otherwise the address Keycloak is
   reached on. Set `frontendUrl` when the people who read the mail reach the realm under another name than the cluster's.
 - A user name that does not exist gets the same page and no mail, so the page does not tell whether a user exists.

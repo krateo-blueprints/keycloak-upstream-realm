@@ -907,7 +907,6 @@ mail_only_to() { # mail_only_to ADDRESS: messages whose recipients are exactly [
 set_first_password() { # set_first_password USER ADDR: the whole "Forgot password?" path by user name; leaves the new password in $WK/pw-USER
   local u=$1 addr=$2 jar=$WK/jar-reset-$1 out mid link id
   curl -fsS -X DELETE "$MAIL/api/v1/messages" >/dev/null
-  id=$(uid $UP $u)
   until_cmd 60 5 has_user_named $u && pass "plus: $u exists in the upstream realm" || { fail "plus: $u was not created"; return 1; }
   id=$(uid $UP $u)
   [ "$(ucreds $UP $id)" = '[]' ] && pass "plus: $u has NO credential" || { fail "plus: $u has credentials"; return 1; }
@@ -947,6 +946,7 @@ plus_addresses() {
   done
   [ "$(api GET "/$UP/users?email=${af//+/%2B}&exact=true" | jq -r '[.[].username] | join(",")')" = $fin ] && [ "$(api GET "/$UP/users?email=${ae//+/%2B}&exact=true" | jq -r '[.[].username] | join(",")')" = $eng ] \
     && pass "plus: upstream, each full address belongs to exactly its own user (the two addresses are not the same address)" || fail "plus: upstream address lookup: $(api GET "/$UP/users?email=${af//+/%2B}&exact=true" | jq -c '[.[].username]') / $(api GET "/$UP/users?email=${ae//+/%2B}&exact=true" | jq -c '[.[].username]')"
+  [ "$(api GET "/$UP/users?email=person%40example.test&exact=true" | jq -r 'length')" = 0 ] && pass "plus: control: the address with the plus part cut off (person@example.test) belongs to nobody" || fail "plus: control: person@example.test found a user"
   set_first_password $fin $af || return
   set_first_password $eng $ae || return
   until_cmd 60 5 stable_groups $(uid $UP $fin) '["/team-a"]' && until_cmd 60 5 stable_groups $(uid $UP $eng) '["/team-b"]' && pass "plus: upstream, plus-fin is in /team-a and plus-eng in /team-b" || { fail "plus: upstream memberships are not in place"; return; }
