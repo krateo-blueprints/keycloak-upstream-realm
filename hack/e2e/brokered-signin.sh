@@ -30,6 +30,8 @@
 #   level     (DOWNSTREAM_LEVELS=true: the downstream realm signs in with stepUpLadder.realmFlow, its flows with levels) everything above holds, and
 #             a person who came through a provider reaches the second level for a critical action without a local password: they set up a code app,
 #             are asked for its code the next time, and are never shown a password form of the downstream realm. The same is printed (INFO) without it
+#   plus      (same leg) two users of one mailbox, addresses differing after the plus sign: each sets the first password by user name, exactly one mail to exactly that address,
+#             then one signs in through OIDC and one through SAML: two separate downstream accounts with the two full addresses
 #   first     (DOWNSTREAM_LEVELS=true only, after both protocol arms) the upstream realm is switched to send mail by a helm upgrade of this chart
 #             (realm.resetPasswordAllowed, realm.smtp, one more user); that user, who NEVER has a credential in values, sets the FIRST password
 #             through the upstream realm's own "Forgot password?" page and one mail caught by a small mail sink in the cluster: before it the
@@ -808,6 +810,9 @@ v = yaml.safe_load(open(sys.argv[1]))
 v["realm"]["resetPasswordAllowed"] = True
 v["realm"]["smtp"] = {"enabled": True, "host": f"mailpit.{sys.argv[5]}.svc.cluster.local", "port": "1025", "from": "idp@example.com", "auth": "false", "starttls": "false", "ssl": "false"}
 v["users"].append({"username": sys.argv[3], "email": sys.argv[4], "firstName": "First-pw", "lastName": "Last-oidc", "emailVerified": True, "groups": ["/team-a"]})
+# two people who share one mailbox: the addresses differ only after the plus sign
+v["users"].append({"username": "plus-fin", "email": "person+finance@example.test", "firstName": "First-fin", "lastName": "Last-oidc", "emailVerified": True, "groups": ["/team-a"]})
+v["users"].append({"username": "plus-eng", "email": "person+engineering@example.test", "firstName": "First-eng", "lastName": "Last-saml", "emailVerified": True, "groups": ["/team-b"]})
 yaml.safe_dump(v, open(sys.argv[2], "w"))
 PY
   hm upgrade up $WK/pull/keycloak-upstream-realm-0.0.0-ci.tgz -n $NS -f $WK/up-values-mail.yaml > $WK/up-upgrade-mail.log 2>&1 && pass "first: helm upgrade with realm.resetPasswordAllowed, realm.smtp and the user $u (no credential anywhere in the values)" || { fail "first: helm upgrade failed"; tail -20 $WK/up-upgrade-mail.log; return; }
@@ -893,7 +898,68 @@ drive other-saml saml-none $WK/pw-saml-none
 [ -z "$(dn_id saml-none)" ] && pass "saml: control: it created no downstream user" || fail "saml: control: a downstream user saml-none exists after the wrong-descriptor attempt"
 proto_arm oidc upstream-oidc
 proto_arm saml upstream-saml
-if [ "$LEVELS" = true ]; then first_password; else echo "INFO  first: skipped (DOWNSTREAM_LEVELS is not true)"; fi
+# Two people of one mailbox: addresses person+finance@ and person+engineering@ differ only after the plus sign. Each sets the first password by
+# user name; exactly one mail reaches exactly that address (plus part kept); after the brokered sign-in (one through OIDC, one through SAML) the
+# downstream realm holds two separate accounts with the two full addresses.
+mail_only_to() { # mail_only_to ADDRESS: messages whose recipients are exactly [ADDRESS]
+  curl -fsS "$MAIL/api/v1/messages?limit=200" | jq -r --arg a "$1" '[.messages[] | select((.To | length) == 1 and .To[0].Address == $a)] | length'
+}
+set_first_password() { # set_first_password USER ADDR: the whole "Forgot password?" path by user name; leaves the new password in $WK/pw-USER
+  local u=$1 addr=$2 jar=$WK/jar-reset-$1 out mid link id
+  curl -fsS -X DELETE "$MAIL/api/v1/messages" >/dev/null
+  id=$(uid $UP $u)
+  until_cmd 60 5 has_user_named $u && pass "plus: $u exists in the upstream realm" || { fail "plus: $u was not created"; return 1; }
+  id=$(uid $UP $u)
+  [ "$(ucreds $UP $id)" = '[]' ] && pass "plus: $u has NO credential" || { fail "plus: $u has credentials"; return 1; }
+  : > $jar
+  fetch $jar "$LOCAL/realms/$UP/protocol/openid-connect/auth?client_id=downstream-broker&response_type=code&scope=openid&redirect_uri=$KC_PUBLIC_URL/realms/$DN/broker/upstream-oidc/endpoint"
+  link=$(python3 -I "$RESETPY" forgot $WK/fpage.html); case "$link" in http*) ;; *) link="$UPSTREAM_URL$link";; esac
+  fetch $jar "$(pub2local "$link")"
+  out=$(python3 -I "$RESETPY" form $WK/fpage.html $WK/forgot-body username=$u)
+  fetch $jar "$(pub2local "$(echo "$out" | jq -r .action)")" $WK/forgot-body
+  [ "$FCODE" = 200 ] || { fail "plus: the reset request for $u gave HTTP $FCODE"; return 1; }
+  until_cmd 24 5 mail_is $addr 1 && pass "plus: exactly one mail reaches $addr, with the plus part kept" || { fail "plus: mails for $addr: $(mail_to $addr), want 1"; return 1; }
+  sleep 10
+  [ "$(mail_only_to $addr)" = 1 ] && [ "$(mail_total)" = 1 ] && pass "plus: that mail is addressed to $addr alone, and it is the only mail in the sink (the other mailbox name got none)" || { fail "plus: mails only to $addr $(mail_only_to $addr), in total $(mail_total), want 1 and 1"; return 1; }
+  mid=$(curl -fsS "$MAIL/api/v1/messages?limit=200" | jq -r '.messages[0].ID')
+  curl -fsS "$MAIL/api/v1/message/$mid" > $WK/mail.json
+  out=$(python3 -I "$RESETPY" link $WK/mail.json $WK/mail-link $UP); rm -f $WK/mail.json
+  [ "$(echo "$out" | jq -r .path_ok)" = true ] && [ "$(echo "$out" | jq -r .host)" = "${UPSTREAM_URL#http://}" ] && pass "plus: the link is an action link of realm $UP on the realm's own host" || { fail "plus: the mail's link is wrong: $(echo "$out" | jq -c '{found, host, path_ok}')"; return 1; }
+  : > $jar
+  fetch $jar "$(pub2local "$(cat $WK/mail-link)")"; rm -f $WK/mail-link
+  gen > $WK/pw-$u
+  out=$(python3 -I "$RESETPY" form $WK/fpage.html $WK/newpw-body password-new=@$WK/pw-$u password-confirm=@$WK/pw-$u)
+  [ "$(echo "$out" | jq -r .ok)" = true ] || { fail "plus: no new-password page for $u"; return 1; }
+  fetch $jar "$(pub2local "$(echo "$out" | jq -r .action)")" $WK/newpw-body 1; rm -f $WK/newpw-body
+  until_cmd 12 5 has_password $id && pass "plus: $u now has exactly one credential, of type password" || { fail "plus: credentials of $u are $(ucreds $UP $id)"; return 1; }
+}
+plus_signin() { # plus_signin USER IDP WANT-GROUPS
+  drive $2 $1 $WK/pw-$1
+  [ "$RESULT" = callback ] && pass "plus: $1 signs in through $2 with the password it set itself" || { fail "plus: sign-in of $1 through $2 ended RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
+  [ "$(id_groups)" = "$3" ] && pass "plus: the groups of $1 arrive: $3" || fail "plus: groups claim of $1 is not $3"
+}
+has_user_named() { [ -n "$(uid $UP $1)" ]; }
+plus_addresses() {
+  local fin=plus-fin eng=plus-eng af=person+finance@example.test ae=person+engineering@example.test u fin_id eng_id
+  step "plus: two users of one mailbox (addresses differ after the plus sign): each sets the first password, then signs in (one OIDC, one SAML)"
+  for u in $fin $eng; do
+    until_cmd 120 5 ready keycloakusers.$CRDG upstream-$u && pass "plus: the KeycloakUser of $u is Ready" || { fail "plus: the KeycloakUser of $u is not Ready"; return; }
+  done
+  [ "$(api GET "/$UP/users?email=$af&exact=true" | jq -r '[.[].username] | join(",")')" = $fin ] && [ "$(api GET "/$UP/users?email=$ae&exact=true" | jq -r '[.[].username] | join(",")')" = $eng ] \
+    && pass "plus: upstream, each full address belongs to exactly its own user (the two addresses are not the same address)" || fail "plus: upstream address lookup: $(api GET "/$UP/users?email=$af&exact=true" | jq -c '[.[].username]') / $(api GET "/$UP/users?email=$ae&exact=true" | jq -c '[.[].username]')"
+  set_first_password $fin $af || return
+  set_first_password $eng $ae || return
+  until_cmd 60 5 stable_groups $(uid $UP $fin) '["/team-a"]' && until_cmd 60 5 stable_groups $(uid $UP $eng) '["/team-b"]' && pass "plus: upstream, plus-fin is in /team-a and plus-eng in /team-b" || { fail "plus: upstream memberships are not in place"; return; }
+  plus_signin $fin upstream-oidc '["/tenants","/tenants/test"]'
+  plus_signin $eng upstream-saml '["/tenants","/tenants/other"]'
+  fin_id=$(dn_id $fin); eng_id=$(dn_id $eng)
+  [ -n "$fin_id" ] && [ -n "$eng_id" ] && [ "$fin_id" != "$eng_id" ] && pass "plus: the downstream realm holds two separate accounts for the two users" || fail "plus: downstream accounts: '$fin_id' '$eng_id'"
+  [ "$(api GET /$DN/users/$fin_id | jq -r .email)" = "$af" ] && [ "$(api GET /$DN/users/$eng_id | jq -r .email)" = "$ae" ] && pass "plus: the downstream accounts carry the two full addresses, plus part kept" || fail "plus: downstream emails: $(api GET /$DN/users/$fin_id | jq -r .email) / $(api GET /$DN/users/$eng_id | jq -r .email)"
+  [ "$(api GET "/$DN/users?search=person%2B&briefRepresentation=true" | jq -r '[.[] | select(.email | startswith("person+"))] | length')" = 2 ] && pass "plus: control: the downstream realm has exactly two accounts with a person+ address (none merged, none extra)" || fail "plus: downstream person+ accounts: $(api GET "/$DN/users?search=person%2B" | jq -c '[.[].email]')"
+  [ "$(dn_idps $fin_id)" = '["upstream-oidc"]' ] && [ "$(dn_idps $eng_id)" = '["upstream-saml"]' ] && pass "plus: each downstream account is linked to the provider it came through, and to no other" || fail "plus: links $(dn_idps $fin_id) $(dn_idps $eng_id)"
+}
+
+if [ "$LEVELS" = true ]; then first_password; plus_addresses; else echo "INFO  first: skipped (DOWNSTREAM_LEVELS is not true)"; fi
 
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER kog=$KOGV downstream-chart=$REALMV"
 exit $FAILS
