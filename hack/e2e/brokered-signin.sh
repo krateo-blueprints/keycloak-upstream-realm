@@ -27,6 +27,9 @@
 #             application and creates no downstream user (control); the right one does, the downstream user carries the upstream
 #             email, first and last name, is in the downstream group its upstream group maps to and NOT in the other, has NO
 #             password credential; a user in no group and a user in an upstream group nothing maps land in no downstream group
+#   level     (DOWNSTREAM_LEVELS=true: the downstream realm signs in with stepUpLadder.realmFlow, its flows with levels) everything above holds, and
+#             a person who came through a provider reaches the second level for a critical action without a local password: they set up a code app,
+#             are asked for its code the next time, and are never shown a password form of the downstream realm. The same is printed (INFO) without it
 # Every credential is generated inside this script, piped through files or stdin, and never printed.
 set -uo pipefail
 OASGENV=${OASGEN_VERSION:-1.17.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.27.0} REALMV=${REALM_CHART_VERSION:-0.20.0} REALM_DIR=${REALM_CHART_DIR:-}
@@ -533,6 +536,17 @@ identityProviders:
       useMetadataDescriptorUrl: "true"
       metadataDescriptorUrl: $UPSTREAM_URL/realms/$DN/protocol/saml/descriptor
 YAML
+LEVELS=${DOWNSTREAM_LEVELS:-false}
+if [ "$LEVELS" = true ]; then
+  python3 - $WK/dn-values.yaml <<'PY'
+import sys, yaml
+f = sys.argv[1]; d = yaml.safe_load(open(f))
+d["realm"]["attributes"] = {"acr.loa.map": '{"silver":1,"gold":2}'}
+d["stepUpLadder"] = {"enabled": True, "realmFlow": True}
+yaml.safe_dump(d, open(f, "w"), sort_keys=False)
+PY
+fi
+echo "downstream sign-in with levels (stepUpLadder.realmFlow): $LEVELS" | tee -a $OUT/versions.txt
 hm install dn $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/dn-values.yaml > $WK/dn.log 2>&1 && pass "krateo-keycloak-realm $REALMV installed as the downstream" || { fail "downstream install"; tail -20 $WK/dn.log; exit 1; }
 REL=dn
 all_ready keycloakrealms keycloakgroups keycloaksubgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
@@ -570,7 +584,7 @@ pub2local() { local u=${1//$KC_PUBLIC_URL/$LOCAL}; echo "${u//$UPSTREAM_URL/$LOC
 trace_url() { echo "$1" | sed -E 's#\?.*##'; }
 drive() { # drive IDP USER PASSWORDFILE -> RESULT=callback | loginerror | stuck ; LAST_PAGE_ERR
   local idp=$1 user=$2 pwf=$3 url method=GET logins=0 i code loc kind action jar hdr page body out
-  jar=$WK/jar-$user-$RANDOM; hdr=$WK/hdr; page=$WK/page.html; body=$WK/body
+  jar=$WK/jar-$user-$RANDOM; LASTJAR=$jar; hdr=$WK/hdr; page=$WK/page.html; body=$WK/body
   : > $jar; RESULT=stuck; LAST_PAGE_ERR=
   url="$LOCAL/realms/$DN/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&kc_idp_hint=$idp&code_challenge=$CHALLENGE&code_challenge_method=S256"
   for i in $(seq 1 25); do
@@ -614,6 +628,39 @@ id_groups() {
   claims "$(jq -r .id_token $WK/dtok.json)" | jq -c '(.groups // []) | sort'
 }
 
+# A critical action of the person whose browser JAR is: the same client asks for acr gold. PAGES = the kinds of pages shown, ACR = the level in the token.
+step_up() { # step_up JAR USER
+  local jar=$1 user=$2 url method=GET i code loc out kind hdr=$WK/hdr page=$WK/page.html body=$WK/body
+  PAGES=; ACR=none
+  url="$LOCAL/realms/$DN/protocol/openid-connect/auth?client_id=downstream-app&response_type=code&scope=openid&redirect_uri=$CALLBACK&acr_values=gold&code_challenge=$CHALLENGE&code_challenge_method=S256"
+  for i in $(seq 1 12); do
+    if [ "$method" = POST ]; then code=$(curl -sS -b $jar -c $jar -o $page -D $hdr -w '%{http_code}' -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @$body "$url")
+    else code=$(curl -sS -b $jar -c $jar -o $page -D $hdr -w '%{http_code}' "$url"); fi
+    case $code in
+      30?) loc=$(grep -i '^location:' $hdr | head -1 | tr -d '\r' | sed -E 's/^[Ll]ocation: *//')
+        case "$loc" in "$CALLBACK"*) CODE=$(echo "$loc" | sed -nE 's/.*[?&]code=([^&]*).*/\1/p'); id_groups > /dev/null; ACR=$(claims "$(jq -r '.id_token // empty' $WK/dtok.json)" | jq -r '.acr // "none"'); return;; esac
+        case "$loc" in http*) ;; /*) loc="$LOCAL$loc";; esac
+        url=$(pub2local "$loc"); method=GET;;
+      200) out=$(BROKER_USER=nobody BROKER_PASS=none TOTP_FILE=$WK/totp-$user python3 "$HERE/form.py" $page $body); kind=$(echo "$out" | jq -r .kind)
+        PAGES="$PAGES${PAGES:+ }$kind"
+        case $kind in totp-setup|otp) ;; *) cp $page "$OUT/step-up-$user-$RANDOM.html"; return;; esac
+        url=$(pub2local "$(echo "$out" | jq -r .action)"); method=POST;;
+      *) PAGES="$PAGES${PAGES:+ }HTTP$code"; return;;
+    esac
+  done
+}
+step_up_arm() { # step_up_arm PROTO IDP USER: USER has just signed in through IDP
+  local p=$1 idp=$2 u=$3
+  step_up $LASTJAR $u; echo "$p: critical action of $u: pages [$PAGES], acr $ACR"
+  if [ "$LEVELS" != true ]; then echo "INFO  $p: without realmFlow: pages [$PAGES], acr $ACR"; return; fi
+  [ "$PAGES" = totp-setup ] && [ "$ACR" = gold ] && pass "$p: level: $u, who has no local password, sets up a code app for the critical action and reaches acr gold" || fail "$p: level: $u: pages [$PAGES], acr $ACR"
+  sleep 31  # a code is good once
+  drive $idp $u $WK/pw-$u
+  [ "$RESULT" = callback ] && pass "$p: level: $u signs in through $idp again, with the code app registered" || fail "$p: level: second sign-in of $u ended RESULT=$RESULT ($LAST_PAGE_ERR)"
+  step_up $LASTJAR $u
+  [ "$PAGES" = otp ] && [ "$ACR" = gold ] && pass "$p: level: the next critical action asks $u for the code only and reaches acr gold" || fail "$p: level: second critical action of $u: pages [$PAGES], acr $ACR"
+}
+
 proto_arm() { # proto_arm PROTO IDP
   local p=$1 idp=$2 u id want
   step "$p: brokered sign-in through $idp"
@@ -652,6 +699,7 @@ proto_arm() { # proto_arm PROTO IDP
       ext) [ "$(is_member /tenants $id)" = false ] && pass "$p: PASS-4 anchoring control: $u, in upstream group team-a-ext (contains team-a, is not team-a), gets [] and is not a member of /tenants: the ^...\$ anchors hold" || fail "$p: anchoring control: $u is a member of /tenants";;
     esac
   done
+  u=$p-b; drive $idp $u $WK/pw-$u; step_up_arm $p $idp $u
   force_removal $p $idp
 }
 

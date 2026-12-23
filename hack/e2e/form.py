@@ -8,12 +8,19 @@ Prints one JSON line: {"kind": "login" | "autosubmit" | "other", "action": URL, 
               environment variables BROKER_USER and BROKER_PASS filled in (secrets are never on a command line);
   autosubmit  a form that carries SAMLResponse, SAMLRequest or code: BODY_OUT receives every hidden input, urlencoded
               (the page a browser would submit by script);
+  totp-setup  the page that sets up a code app, otp the page that asks for its code: BODY_OUT receives the form with the code computed from the
+              secret in the file named by TOTP_FILE (totp-setup writes that file first); the code and the secret are never printed;
+  password    a form that asks for a password alone (a person signing in again);
   other       anything else (an error page, a first-broker-login form, ...): "error" is the visible text of the page's alert.
 """
+import hashlib
+import hmac
 import html.parser
 import json
 import os
+import struct
 import sys
+import time
 import urllib.parse
 
 
@@ -50,6 +57,18 @@ class Page(html.parser.HTMLParser):
             self.alert.append(data.strip())
 
 
+def totp(secret):
+    mac = hmac.new(secret.encode(), struct.pack(">Q", int(time.time() // 30)), hashlib.sha1).digest()
+    o = mac[-1] & 15
+    return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def with_code(field):
+    """The form's fields with the code in FIELD; the app gets a name, nothing else visible is filled in."""
+    code = totp(open(os.environ["TOTP_FILE"]).read())
+    return urllib.parse.urlencode([(n, code if n == field else "app" if n == "userLabel" else v) for n, v, t in p.fields if t == "hidden" or n in (field, "userLabel")])
+
+
 p = Page()
 p.feed(open(sys.argv[1], encoding="utf-8", errors="replace").read())
 names = {n for n, _, _ in p.fields}
@@ -69,4 +88,13 @@ if {"username", "password"} <= names:
 elif names & {"SAMLResponse", "SAMLRequest", "code"}:
     out["kind"] = "autosubmit"
     open(sys.argv[2], "w").write(urllib.parse.urlencode([(n, v) for n, v, t in p.fields if t == "hidden"]))
+elif {"totp", "totpSecret"} <= names:
+    out["kind"] = "totp-setup"
+    open(os.environ["TOTP_FILE"], "w").write(dict((n, v) for n, v, _ in p.fields)["totpSecret"])
+    open(sys.argv[2], "w").write(with_code("totp"))
+elif "otp" in names:
+    out["kind"] = "otp"
+    open(sys.argv[2], "w").write(with_code("otp"))
+elif "password" in names:
+    out["kind"] = "password"
 print(json.dumps(out))
