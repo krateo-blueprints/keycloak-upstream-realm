@@ -16,23 +16,27 @@ on:
     inputs:
       kog_version:
         description: "keycloak-config-kog chart (>= 0.27.0: KeycloakSubGroup)"
-        default: "0.27.0"
+        default: ""
       realm_chart_version:
         description: "krateo-keycloak-realm chart used as the downstream realm (>= 0.20.0: groups[].children)"
-        default: "0.20.0"
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   e2e:
-    name: keycloak chart ${{ matrix.kc_chart }}
+    name: keycloak chart ${{ matrix.kc_chart }}, realm ${{ matrix.realm }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        kc_chart: ["0.10.0", "0.4.2"]
+        include:
+          - {kc_chart: "0.10.0", kog: "0.27.0", realm: "0.20.0", oasgen: "1.17.0", authn: "0.61.0", snowplow: "1.12.90", levels: "false"}
+          - {kc_chart: "0.4.2", kog: "0.27.0", realm: "0.20.0", oasgen: "1.17.0", authn: "0.61.0", snowplow: "1.12.90", levels: "false"}
+          # the downstream realm's own flows with levels: people from a provider sign in and reach the second level
+          - {kc_chart: "0.14.0", kog: "0.30.0", realm: "0.29.0", oasgen: "1.18.0", authn: "0.81.0", snowplow: "1.12.96", levels: "true"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,9 +55,12 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/out
           KC_CHART_VERSION: ${{ matrix.kc_chart }}
-          KOG_VERSION: ${{ inputs.kog_version || '0.27.0' }}
-          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || '0.20.0' }}
-          OASGEN_VERSION: "1.17.0"
+          KOG_VERSION: ${{ inputs.kog_version || matrix.kog }}
+          REALM_CHART_VERSION: ${{ inputs.realm_chart_version || matrix.realm }}
+          OASGEN_VERSION: ${{ matrix.oasgen }}
+          AUTHN_VERSION: ${{ matrix.authn }}
+          SNOWPLOW_VERSION: ${{ matrix.snowplow }}
+          DOWNSTREAM_LEVELS: ${{ matrix.levels }}
         run: hack/e2e/brokered-signin.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
 
       - name: Summary (verdicts only)
