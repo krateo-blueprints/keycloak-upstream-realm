@@ -74,7 +74,7 @@ cleanup() {
   [ -n "$MAIL_PF_PID" ] && kill "$MAIL_PF_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
-    kc -n $NS get restdefinition,keycloakrealms,keycloakgroups,keycloaksubgroups,keycloakusers,keycloakclients,keycloakidentityproviders,keycloakidentityprovidermappers,externalsecret,password.generators.external-secrets.io -o yaml 2>&1 \
+    kc -n $NS get restdefinition,keycloakrealms,keycloakgroups,keycloaksubgroups,keycloakusers,keycloakclients,keycloakidentityproviders,keycloakidentityprovidermappers,keycloakauthenticationflows,keycloakauthenticationexecutions,keycloakrealmflowbindings,keycloakclientflowbindings,keycloakrequiredactions,externalsecret,password.generators.external-secrets.io -o yaml 2>&1 \
       | sed -E 's/(password|secret|signingCertificate)[^ ]*: .*/\1: [redacted]/I' > "$OUT/crs.yaml"
     for d in $(kc -n $NS get deploy -o name 2>/dev/null | grep -E -- '-controller$'); do
       kc -n $NS logs "$d" --tail=-1 > "$OUT/log-$(basename "$d").txt" 2>&1
@@ -570,6 +570,12 @@ echo "downstream sign-in with levels (stepUpLadder.realmFlow): $LEVELS" | tee -a
 hm install dn $WK/pull/krateo-keycloak-realm-$REALMV.tgz -n $NS -f $WK/dn-values.yaml > $WK/dn.log 2>&1 && pass "krateo-keycloak-realm $REALMV installed as the downstream" || { fail "downstream install"; tail -20 $WK/dn.log; exit 1; }
 REL=dn
 all_ready keycloakrealms keycloakgroups keycloaksubgroups keycloakclients keycloakidentityproviders keycloakidentityprovidermappers
+if [ "$LEVELS" = true ]; then
+  # The downstream realm's own sign-in flow (its executions, the bindings, the required actions) is built by the KOG after the objects above are
+  # Ready, one execution at a time. A sign-in that starts while it is half built fails (the post-broker-login flow throws) or asks for a password, so
+  # nothing is signed in before every one of them is Ready.
+  all_ready keycloakauthenticationflows keycloakauthenticationexecutions keycloakrealmflowbindings keycloakclientflowbindings keycloakrequiredactions
+fi
 # A child converges at the controller's resync, not at Ready of its parent: wait for the state itself (10 minutes, above the resync).
 # Keycloak's group list returns only subGroupCount, so a subgroup is looked up by its path.
 gid() { api GET "/$DN/group-by-path/$1" | jq -r '.id // empty'; }
