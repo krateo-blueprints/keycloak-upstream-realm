@@ -945,8 +945,8 @@ plus_addresses() {
   for u in $fin $eng; do
     until_cmd 120 5 ready keycloakusers.$CRDG upstream-$u && pass "plus: the KeycloakUser of $u is Ready" || { fail "plus: the KeycloakUser of $u is not Ready"; return; }
   done
-  [ "$(api GET "/$UP/users?email=$af&exact=true" | jq -r '[.[].username] | join(",")')" = $fin ] && [ "$(api GET "/$UP/users?email=$ae&exact=true" | jq -r '[.[].username] | join(",")')" = $eng ] \
-    && pass "plus: upstream, each full address belongs to exactly its own user (the two addresses are not the same address)" || fail "plus: upstream address lookup: $(api GET "/$UP/users?email=$af&exact=true" | jq -c '[.[].username]') / $(api GET "/$UP/users?email=$ae&exact=true" | jq -c '[.[].username]')"
+  [ "$(api GET "/$UP/users?email=${af//+/%2B}&exact=true" | jq -r '[.[].username] | join(",")')" = $fin ] && [ "$(api GET "/$UP/users?email=${ae//+/%2B}&exact=true" | jq -r '[.[].username] | join(",")')" = $eng ] \
+    && pass "plus: upstream, each full address belongs to exactly its own user (the two addresses are not the same address)" || fail "plus: upstream address lookup: $(api GET "/$UP/users?email=${af//+/%2B}&exact=true" | jq -c '[.[].username]') / $(api GET "/$UP/users?email=${ae//+/%2B}&exact=true" | jq -c '[.[].username]')"
   set_first_password $fin $af || return
   set_first_password $eng $ae || return
   until_cmd 60 5 stable_groups $(uid $UP $fin) '["/team-a"]' && until_cmd 60 5 stable_groups $(uid $UP $eng) '["/team-b"]' && pass "plus: upstream, plus-fin is in /team-a and plus-eng in /team-b" || { fail "plus: upstream memberships are not in place"; return; }
