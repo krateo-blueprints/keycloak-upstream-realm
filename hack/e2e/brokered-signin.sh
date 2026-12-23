@@ -794,7 +794,7 @@ fetch() { # fetch JAR URL [BODYFILE] [MAXHOPS]: GET (or POST when a body is give
 }
 RESETPY=$HERE/reset.py
 first_password() {
-  local u=first-pw addr=first-pw@example.invalid jar=$WK/jar-reset id n i mid page_text unknown_text
+  local u=first-pw addr=first-pw@example.invalid jar=$WK/jar-reset id n i mid page_text unknown_text gc
   step "first: the upstream realm is switched to send mail by helm upgrade; $u, declared with no credential, sets the first password on its own pages, with one mail"
   python3 - $WK/up-values.yaml $WK/up-values-mail.yaml $u $addr $NS <<'PY'
 import sys, yaml
@@ -811,6 +811,8 @@ PY
   has_user() { [ -n "$(uid $UP $u)" ]; }
   until_cmd 60 5 has_user && pass "first: $u exists in the upstream realm" || { fail "first: $u was not created"; return; }
   id=$(uid $UP $u)
+  until_cmd 120 5 ugm_ready $u && pass "first: the KeycloakUserGroupMembership of $u in team-a is Ready" || { fail "first: the membership of $u in team-a is not Ready"; return; }
+  until_cmd 60 5 stable_groups $id '["/team-a"]' && pass "first: the upstream Admin API shows $u in /team-a (two consecutive reads)" || { fail "first: upstream groups of $u are $(ugroups $UP $id), want [\"/team-a\"]"; return; }
   [ -n "$id" ] && [ "$(ucreds $UP $id)" = '[]' ] && pass "first: $u has NO credential (no password in the values)" || { fail "first: $u missing or has credentials ($(ucreds $UP $id))"; return; }
   gen > $WK/wrong-first
   drive upstream-oidc $u $WK/wrong-first
@@ -873,7 +875,8 @@ PY
   [ "$RESULT" = callback ] && pass "first: with the password it set itself, $u signs in through upstream-oidc and is sent back to the application" || { fail "first: sign-in with the new password ended RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
   n=$(dn_id $u)
   [ -n "$n" ] && pass "first: downstream user $u exists after the brokered sign-in" || { fail "first: no downstream user $u"; return; }
-  [ "$(id_groups)" = '["/tenants","/tenants/test"]' ] && [ "$(dn_groups $n)" = '["/tenants","/tenants/test"]' ] && pass "first: the groups arrive: the downstream token's claim and the membership are exactly [\"/tenants\",\"/tenants/test\"]" || fail "first: groups of $u: claim $(id_groups), membership $(dn_groups $n)"
+  gc=$(id_groups)
+  [ "$gc" = '["/tenants","/tenants/test"]' ] && [ "$(dn_groups $n)" = '["/tenants","/tenants/test"]' ] && pass "first: the groups arrive: the downstream token's claim and the membership are exactly [\"/tenants\",\"/tenants/test\"]" || fail "first: groups of $u: claim $gc, membership $(dn_groups $n)"
   [ "$(ucreds $DN $n)" = '[]' ] && pass "first: $u has NO password credential downstream" || fail "first: $u has downstream credentials: $(ucreds $DN $n)"
 }
 step "saml: control: a provider whose descriptor URL is ANOTHER realm's refuses the upstream's assertion"
