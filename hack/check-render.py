@@ -212,6 +212,30 @@ if s["clientId"] != "urn:example:sp" or a["saml_assertion_consumer_url_post"] !=
 if "saml_single_logout_service_url_post" in next(d for d in docs if d["kind"] == "KeycloakClient" and d["spec"]["protocol"] == "saml")["spec"]["attributes"]:
     err("the SLO URL is rendered although not set")
 
+# --- mail and the first password: nothing by default, and the fields the KOG's KeycloakRealm takes when set
+SM = {"enabled": True, "host": "smtp.example.invalid", "port": "2525", "from": "idp@example.invalid", "fromDisplayName": "Example IdP", "replyTo": "help@example.invalid",
+      "credentialsSecret": {"name": "idp-smtp", "passwordKey": "pw", "userKey": "usr"}}
+realm0 = next(d for d in d0 if d["kind"] == "KeycloakRealm")["spec"]
+if {"smtpServer", "smtpCredentialsRef", "resetPasswordAllowed"} & set(realm0):
+    err(f"the defaults render mail or resetPasswordAllowed: {sorted({'smtpServer', 'smtpCredentialsRef', 'resetPasswordAllowed'} & set(realm0))}")
+rm = next(d for d in lib.render(["--set-json", "realm.resetPasswordAllowed=true", "--set-json", "realm.smtp=" + json.dumps(SM)]) if d["kind"] == "KeycloakRealm")["spec"]
+if rm.get("resetPasswordAllowed") is not True:
+    err(f"control: resetPasswordAllowed true is not rendered: {rm.get('resetPasswordAllowed')!r}")
+if rm.get("smtpServer") != {"host": "smtp.example.invalid", "port": "2525", "from": "idp@example.invalid", "fromDisplayName": "Example IdP", "replyTo": "help@example.invalid",
+                            "auth": "true", "starttls": "true", "ssl": "false", "authType": "basic"}:
+    err(f"smtpServer is {rm.get('smtpServer')}")
+if rm.get("smtpCredentialsRef") != {"name": "idp-smtp", "userKey": "usr", "passwordKey": "pw"}:
+    err(f"smtpCredentialsRef is {rm.get('smtpCredentialsRef')} (the keys passwordKey and userKey are names of keys, not credentials, and must be accepted)")
+if next(d for d in lib.render(["--set-json", "realm.resetPasswordAllowed=false"]) if d["kind"] == "KeycloakRealm")["spec"].get("resetPasswordAllowed") is not False:
+    err("control: resetPasswordAllowed false is not rendered as a declaration")
+rm = next(d for d in lib.render(["--set-json", "realm.smtp=" + json.dumps(dict(SM, auth="false", starttls="false"))]) if d["kind"] == "KeycloakRealm")["spec"]
+if "smtpCredentialsRef" in rm or "authType" in rm["smtpServer"]:
+    err("smtp auth false renders credentials or an authType")
+tok = dict(SM, authType="token", token={"url": "https://t.example.invalid/token", "clientId": "c", "scope": "s"}, credentialsSecret={"name": "idp-smtp", "userKey": "usr", "clientSecretKey": "cs"})
+rm = next(d for d in lib.render(["--set-json", "realm.smtp=" + json.dumps(tok)]) if d["kind"] == "KeycloakRealm")["spec"]
+if rm["smtpServer"].get("authTokenScope") != "s" or rm["smtpCredentialsRef"] != {"name": "idp-smtp", "userKey": "usr", "clientSecretKey": "cs"}:
+    err(f"token login renders {rm['smtpServer']} {rm['smtpCredentialsRef']}")
+
 # --- refusals: (what, args, error text it must contain). The valid sibling of each is the example render above.
 S = "--set-json"
 R = [
@@ -237,16 +261,25 @@ R = [
     ("a credentials key in a user (detector, schema skipped)", [S, 'users[0].credentials=[{"type":"password"}]'], "looks like a password"),
     ("a secret-looking realm attribute", [S, 'realm.attributes={"adminPassword":"x"}'], "looks like a password"),
     ("a nested token key in a realm attribute (detector, schema skipped)", [S, 'realm.attributes={"a":{"apiToken":"x"}}'], "looks like a password"),
+    ("a reset link nobody would receive (resetPasswordAllowed without smtp)", [S, 'realm.smtp.enabled=false'], "realm.smtp.enabled is false"),
+    ("smtp enabled without host and from", [S, 'realm.smtp={"enabled":true}'], "realm.smtp.host and realm.smtp.from"),
+    ("smtp enabled without from", [S, 'realm.smtp={"enabled":true,"host":"smtp.example.invalid"}'], "realm.smtp.host and realm.smtp.from"),
+    ("smtp token login without url", [S, 'realm.smtp={"enabled":true,"host":"h","from":"a@example.invalid","authType":"token","token":{"clientId":"c","scope":"s"}}'], "realm.smtp.token.url"),
+    ("smtp token login without scope", [S, 'realm.smtp={"enabled":true,"host":"h","from":"a@example.invalid","authType":"token","token":{"url":"https://t.example.invalid","clientId":"c"}}'], "realm.smtp.token.url"),
+    ("smtp token login with auth false", [S, 'realm.smtp={"enabled":true,"host":"h","from":"a@example.invalid","auth":"false","authType":"token","token":{"url":"https://t.example.invalid","clientId":"c","scope":"s"}}'], "needs realm.smtp.auth"),
+    ("smtp auth true with an empty Secret name (detector, schema skipped)", [S, 'realm.smtp={"enabled":true,"host":"h","from":"a@example.invalid","credentialsSecret":{"name":""}}'], "credentialsSecret.name is required"),
 ]
 for what, args, want_msg in R:
-    skip = "detector" in what
+    skip = "detector" in what or "empty Secret name" in what
     if not lib.refused(args, want=want_msg, skip_schema=skip):
         rc, _, e_ = lib.render_raw(args, skip_schema=skip)
         err(f"refusal: {what}: the render {'did not fail' if rc == 0 else 'failed with another message: ' + e_.strip()[:200]} (wanted {want_msg!r})")
 # the schema alone refuses the same keys without the skip, and unknown keys anywhere
 for what, args in [("a password key in a user", [S, 'users[0].password="x"']), ("an unknown top-level key", [S, 'bogus=1']),
                    ("an unknown key in a downstream", [S, 'downstreams[0].bogus=1']), ("a user group that is not a path", [S, 'users[0].groups=["team-a"]']),
-                   ("a baseUrl with a trailing slash", [S, 'downstreams[0].baseUrl="https://a.example.invalid/"']), ("a bad nameIdFormat", [S, 'downstreams[0].saml.nameIdFormat="x"'])]:
+                   ("a baseUrl with a trailing slash", [S, 'downstreams[0].baseUrl="https://a.example.invalid/"']), ("a bad nameIdFormat", [S, 'downstreams[0].saml.nameIdFormat="x"']),
+                   ("a credential value in realm.smtp", [S, 'realm.smtp.password="x"']), ("a non-numeric smtp port", [S, 'realm.smtp.port="abc"']),
+                   ("an unknown smtp authType", [S, 'realm.smtp.authType="x"']), ("an empty smtp Secret name", [S, 'realm.smtp.credentialsSecret.name=""'])]:
     if not lib.refused(args):
         err(f"schema: {what} was not refused")
 # controls: the refused shapes become valid when corrected

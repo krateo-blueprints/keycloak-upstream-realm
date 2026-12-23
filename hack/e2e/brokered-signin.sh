@@ -30,6 +30,12 @@
 #   level     (DOWNSTREAM_LEVELS=true: the downstream realm signs in with stepUpLadder.realmFlow, its flows with levels) everything above holds, and
 #             a person who came through a provider reaches the second level for a critical action without a local password: they set up a code app,
 #             are asked for its code the next time, and are never shown a password form of the downstream realm. The same is printed (INFO) without it
+#   first     (DOWNSTREAM_LEVELS=true only, after both protocol arms) the upstream realm is switched to send mail by a helm upgrade of this chart
+#             (realm.resetPasswordAllowed, realm.smtp, one more user); that user, who NEVER has a credential in values, sets the FIRST password
+#             through the upstream realm's own "Forgot password?" page and one mail caught by a small mail sink in the cluster: before it the
+#             sign-in is refused and the user has no credential; an unknown user name gets the same page and no mail (control); exactly one
+#             mail reaches the user; its link points at the upstream realm's own host; after the new password the brokered OIDC sign-in into
+#             the downstream realm works and the groups arrive. Neither the password, the link nor a token is printed
 # Every credential is generated inside this script, piped through files or stdin, and never printed.
 set -uo pipefail
 OASGENV=${OASGEN_VERSION:-1.17.0} AUTHNV=${AUTHN_VERSION:-0.61.0} SNOWV=${SNOWPLOW_VERSION:-1.12.90} KCCHARTV=${KC_CHART_VERSION:?KC_CHART_VERSION} KOGV=${KOG_VERSION:-0.27.0} REALMV=${REALM_CHART_VERSION:-0.20.0} REALM_DIR=${REALM_CHART_DIR:-}
@@ -55,6 +61,9 @@ UPSTREAM_URL=http://upstream-idp.keycloak-system.svc.cluster.local:8080
 LOCAL=http://127.0.0.1:18080
 NS=krateo-system
 PF_PID=
+MAIL_PF_PID=
+LEVELS=${DOWNSTREAM_LEVELS:-false}
+MAIL=http://127.0.0.1:18025
 CALLBACK=http://127.0.0.1:65500/callback
 UP=upstream
 DN=downstream
@@ -62,6 +71,7 @@ cleanup() {
   rc=$?
   echo "== cleanup rc=$rc $(now)"
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null
+  [ -n "$MAIL_PF_PID" ] && kill "$MAIL_PF_PID" 2>/dev/null
   if [ -s "$KCFG" ]; then
     kc get pods -A -o wide > "$OUT/final-pods.txt" 2>&1
     kc -n $NS get restdefinition,keycloakrealms,keycloakgroups,keycloaksubgroups,keycloakusers,keycloakclients,keycloakidentityproviders,keycloakidentityprovidermappers,externalsecret,password.generators.external-secrets.io -o yaml 2>&1 \
@@ -244,6 +254,16 @@ kc -n keycloak-system get svc keycloak-service -o json | jq '{apiVersion:"v1",ki
   && pass "Service upstream-idp created (same pods as keycloak-service)" || { fail "Service upstream-idp"; exit 1; }
 
 # ---------------------------------------------------------------------------------------------------------------------------------
+# With levels (the leg that checks the first password): a mail sink in the cluster. The upstream realm is switched to send mail LATER, by a
+# helm upgrade of this chart (see first_password), the way an operator turns mail on for a realm that already exists.
+if [ "$LEVELS" = true ]; then
+  step "mail sink (mailpit) for the first-password check"
+  kc -n $NS apply -f $HERE/fixtures/mailpit.yaml >/dev/null
+  kc -n $NS rollout status deploy/mailpit --timeout=300s >/dev/null && pass "mailpit Ready" || { fail "mailpit"; kc -n $NS logs deploy/mailpit --tail=30 2>&1; exit 1; }
+  kc -n $NS port-forward svc/mailpit 18025:8025 > $WK/pf-mail.log 2>&1 & MAIL_PF_PID=$!
+  waitfor 24 curl -fsS $MAIL/api/v1/messages && pass "port-forward serves the mail sink" || { fail "port-forward mailpit"; cat $WK/pf-mail.log; exit 1; }
+fi
+
 step "the upstream realm: THIS chart, from the working tree"
 cat > $WK/up-values.yaml <<YAML
 realm:
@@ -749,6 +769,113 @@ PY
   gc=$(id_groups)
   [ "$RESULT" = callback ] && [ "$gc" = '["/tenants","/tenants/test"]' ] && pass "$p: PASS-5b FORCE restore: $u, back in upstream team-a by helm upgrade, gets [\"/tenants\",\"/tenants/test\"] again" || fail "$p: FORCE restore: RESULT=$RESULT claim $gc"
 }
+# ---- The first password: a user who never has a credential in values sets it on the upstream realm's own pages, with one mail.
+mail_to() { # mail_to ADDRESS: the number of messages in the sink addressed to ADDRESS
+  curl -fsS "$MAIL/api/v1/messages?limit=200" | jq -r --arg a "$1" '[.messages[] | select(any(.To[]?; .Address == $a))] | length'
+}
+mail_total() { curl -fsS "$MAIL/api/v1/messages?limit=200" | jq -r '.messages | length'; }
+has_password() { [ "$(ucreds $UP $1)" = '["password"]' ]; }
+mail_is() { [ "$(mail_to "$1")" = "$2" ]; }
+fetch() { # fetch JAR URL [BODYFILE] [MAXHOPS]: GET (or POST when a body is given), redirects followed up to MAXHOPS (default 8) with every host mapped to the local port-forward. FCODE = last status, FLOC = last Location
+  local jar=$1 url=$2 body=${3:-} hops=${4:-8} i c loc method=GET
+  [ -n "$body" ] && method=POST
+  FCODE=; FLOC=
+  for i in $(seq 1 "$hops"); do
+    if [ "$method" = POST ]; then c=$(curl -sS -b $jar -c $jar -o $WK/fpage.html -D $WK/fhdr -w '%{http_code}' -X POST -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @$body "$url")
+    else c=$(curl -sS -b $jar -c $jar -o $WK/fpage.html -D $WK/fhdr -w '%{http_code}' "$url"); fi
+    FCODE=$c
+    case $c in
+      30?) loc=$(grep -i '^location:' $WK/fhdr | head -1 | tr -d '\r' | sed -E 's/^[Ll]ocation: *//'); FLOC=$loc
+        case "$loc" in http*) ;; /*) loc="$LOCAL$loc";; esac
+        url=$(pub2local "$loc"); method=GET; body=;;
+      *) return;;
+    esac
+  done
+}
+RESETPY=$HERE/reset.py
+first_password() {
+  local u=first-pw addr=first-pw@example.invalid jar=$WK/jar-reset id n i mid page_text unknown_text
+  step "first: the upstream realm is switched to send mail by helm upgrade; $u, declared with no credential, sets the first password on its own pages, with one mail"
+  python3 - $WK/up-values.yaml $WK/up-values-mail.yaml $u $addr $NS <<'PY'
+import sys, yaml
+v = yaml.safe_load(open(sys.argv[1]))
+v["realm"]["resetPasswordAllowed"] = True
+v["realm"]["smtp"] = {"enabled": True, "host": f"mailpit.{sys.argv[5]}.svc.cluster.local", "port": "1025", "from": "idp@example.com", "auth": "false", "starttls": "false", "ssl": "false"}
+v["users"].append({"username": sys.argv[3], "email": sys.argv[4], "firstName": "First-pw", "lastName": "Last-oidc", "emailVerified": True, "groups": ["/team-a"]})
+yaml.safe_dump(v, open(sys.argv[2], "w"))
+PY
+  hm upgrade up $WK/pull/keycloak-upstream-realm-0.0.0-ci.tgz -n $NS -f $WK/up-values-mail.yaml > $WK/up-upgrade-mail.log 2>&1 && pass "first: helm upgrade with realm.resetPasswordAllowed, realm.smtp and the user $u (no credential anywhere in the values)" || { fail "first: helm upgrade failed"; tail -20 $WK/up-upgrade-mail.log; return; }
+  smtp_on() { api GET /$UP | jq -e --arg h "mailpit.$NS.svc.cluster.local" '.resetPasswordAllowed == true and .smtpServer.host == $h and .smtpServer.from == "idp@example.com"' >/dev/null; }
+  until_cmd 60 5 smtp_on && pass "first: Keycloak's upstream realm now has resetPasswordAllowed true and the declared mail server (the KOG updated the realm in place)" || { fail "first: the upstream realm did not take the mail settings: $(api GET /$UP | jq -c '{resetPasswordAllowed, smtpServer}')"; return; }
+  until_cmd 60 5 ready keycloakusers.$CRDG upstream-$u && pass "first: the KeycloakUser of $u is Ready" || { fail "first: the KeycloakUser of $u is not Ready"; return; }
+  has_user() { [ -n "$(uid $UP $u)" ]; }
+  until_cmd 60 5 has_user && pass "first: $u exists in the upstream realm" || { fail "first: $u was not created"; return; }
+  id=$(uid $UP $u)
+  [ -n "$id" ] && [ "$(ucreds $UP $id)" = '[]' ] && pass "first: $u has NO credential (no password in the values)" || { fail "first: $u missing or has credentials ($(ucreds $UP $id))"; return; }
+  gen > $WK/wrong-first
+  drive upstream-oidc $u $WK/wrong-first
+  [ "$RESULT" = loginerror ] && pass "first: control: before a password is set, the sign-in of $u is refused (login form shown again)" || fail "first: control: sign-in of $u without a password gave RESULT=$RESULT"
+  [ -z "$(dn_id $u)" ] && pass "first: control: that attempt created no downstream user" || fail "first: control: a downstream user $u exists before the first password"
+  curl -fsS -X DELETE "$MAIL/api/v1/messages" >/dev/null; [ "$(mail_total)" = 0 ] && pass "first: the mail sink is empty before the request" || fail "first: the mail sink is not empty"
+  # the realm's own sign-in page (a client of the realm, never completed), then its "Forgot password?" link
+  : > $jar
+  fetch $jar "$LOCAL/realms/$UP/protocol/openid-connect/auth?client_id=downstream-broker&response_type=code&scope=openid&redirect_uri=$KC_PUBLIC_URL/realms/$DN/broker/upstream-oidc/endpoint"
+  [ "$FCODE" = 200 ] && pass "first: the upstream realm's own sign-in page is served (HTTP 200)" || { fail "first: the sign-in page gave HTTP $FCODE"; return; }
+  cp $WK/fpage.html $WK/signin.html
+  link=$(python3 -I "$RESETPY" forgot $WK/signin.html)
+  case "$link" in */realms/$UP/login-actions/reset-credentials*) pass "first: the sign-in page offers \"Forgot password?\" (realm.resetPasswordAllowed)";; *) fail "first: the sign-in page has no \"Forgot password?\" link"; cp $WK/signin.html "$OUT/first-signin.html"; return;; esac
+  case "$link" in http*) ;; *) link="$UPSTREAM_URL$link";; esac
+  fetch $jar "$(pub2local "$link")"
+  [ "$FCODE" = 200 ] && cp $WK/fpage.html $WK/forgot.html || { fail "first: the \"Forgot password?\" page gave HTTP $FCODE"; return; }
+  # negative control first: a user name nobody has gets the same page and no mail
+  out=$(python3 -I "$RESETPY" form $WK/forgot.html $WK/forgot-body username=no-such-user-$RANDOM)
+  [ "$(echo "$out" | jq -r .ok)" = true ] && pass "first: the reset page asks for a user name or address (field username)" || { fail "first: the reset page has no username field: $out"; cp $WK/forgot.html "$OUT/first-forgot.html"; return; }
+  fetch $jar "$(pub2local "$(echo "$out" | jq -r .action)")" $WK/forgot-body
+  [ "$FCODE" = 200 ] || { fail "first: the reset request for an unknown user gave HTTP $FCODE"; return; }
+  unknown_text=$(python3 -I "$RESETPY" text $WK/fpage.html)
+  sleep 15
+  [ "$(mail_total)" = 0 ] && pass "first: control: an unknown user name is accepted with no mail sent (sink still empty after 15 s)" || fail "first: control: a mail was sent for an unknown user name"
+  # the real request, from a fresh sign-in page (a new authentication session)
+  : > $jar
+  fetch $jar "$LOCAL/realms/$UP/protocol/openid-connect/auth?client_id=downstream-broker&response_type=code&scope=openid&redirect_uri=$KC_PUBLIC_URL/realms/$DN/broker/upstream-oidc/endpoint"
+  link=$(python3 -I "$RESETPY" forgot $WK/fpage.html); case "$link" in http*) ;; *) link="$UPSTREAM_URL$link";; esac
+  fetch $jar "$(pub2local "$link")"
+  out=$(python3 -I "$RESETPY" form $WK/fpage.html $WK/forgot-body username=$u)
+  fetch $jar "$(pub2local "$(echo "$out" | jq -r .action)")" $WK/forgot-body
+  [ "$FCODE" = 200 ] || { fail "first: the reset request for $u gave HTTP $FCODE"; return; }
+  page_text=$(python3 -I "$RESETPY" text $WK/fpage.html)
+  [ -n "$page_text" ] && [ "$page_text" = "$unknown_text" ] && pass "first: control: $u and an unknown user name get the very same page text (no way to tell whether a user exists)" || fail "first: the page for $u differs from the page for an unknown name: '${page_text:0:120}' / '${unknown_text:0:120}'"
+  until_cmd 24 5 mail_is $addr 1 && pass "first: exactly one mail reaches $addr" || fail "first: mails for $addr: $(mail_to $addr), want 1"
+  sleep 10
+  [ "$(mail_to $addr)" = 1 ] && [ "$(mail_total)" = 1 ] && pass "first: still exactly one mail for $addr and one in the whole sink after 10 s (nothing for the unknown user)" || fail "first: mails for $addr $(mail_to $addr), in total $(mail_total), want 1 and 1"
+  mid=$(curl -fsS "$MAIL/api/v1/messages?limit=200" | jq -r --arg a $addr '[.messages[] | select(any(.To[]?; .Address == $a))][0].ID')
+  curl -fsS "$MAIL/api/v1/message/$mid" > $WK/mail.json
+  out=$(python3 -I "$RESETPY" link $WK/mail.json $WK/mail-link $UP)
+  [ "$(echo "$out" | jq -r .found)" = true ] && [ "$(echo "$out" | jq -r .path_ok)" = true ] && pass "first: the mail carries an action link of realm $UP" || { fail "first: the mail has no action link of realm $UP"; return; }
+  [ "$(echo "$out" | jq -r .host)" = "${UPSTREAM_URL#http://}" ] && pass "first: the link's host is the upstream realm's own host (realm.attributes.frontendUrl), not the downstream's" || fail "first: the link's host is '$(echo "$out" | jq -r .host)', want '${UPSTREAM_URL#http://}'"
+  [ "$(echo "$out" | jq -r .host)" != "${KC_PUBLIC_URL#https://}" ] && pass "first: control: the link's host is not the downstream's public host" || fail "first: the link points at the downstream's host"
+  rm -f $WK/mail.json
+  # the link, opened in a new browser (no cookie of the request), leads to the page for a new password
+  : > $jar
+  fetch $jar "$(pub2local "$(cat $WK/mail-link)")"
+  rm -f $WK/mail-link
+  [ "$FCODE" = 200 ] || { fail "first: the mail's link gave HTTP $FCODE"; cp $WK/fpage.html "$OUT/first-link.html"; return; }
+  gen > $WK/pw-$u
+  out=$(python3 -I "$RESETPY" form $WK/fpage.html $WK/newpw-body password-new=@$WK/pw-$u password-confirm=@$WK/pw-$u)
+  [ "$(echo "$out" | jq -r .ok)" = true ] && pass "first: the link leads to the page for a new password (fields password-new and password-confirm)" || { fail "first: no new-password page: $out"; cp $WK/fpage.html "$OUT/first-link.html"; return; }
+  fetch $jar "$(pub2local "$(echo "$out" | jq -r .action)")" $WK/newpw-body 1
+  case $FCODE in 200|30?) pass "first: the new password is accepted (HTTP $FCODE)";; *) fail "first: submitting the new password gave HTTP $FCODE"; cp $WK/fpage.html "$OUT/first-newpw.html";; esac
+  rm -f $WK/newpw-body
+  until_cmd 12 5 has_password $id && pass "first: $u now has exactly one credential, of type password (control: it had none before)" || fail "first: credentials of $u are $(ucreds $UP $id)"
+  drive upstream-oidc $u $WK/wrong-first
+  [ "$RESULT" = loginerror ] && pass "first: control: a wrong password is still refused after the first one is set" || fail "first: control: wrong password gave RESULT=$RESULT"
+  drive upstream-oidc $u $WK/pw-$u
+  [ "$RESULT" = callback ] && pass "first: with the password it set itself, $u signs in through upstream-oidc and is sent back to the application" || { fail "first: sign-in with the new password ended RESULT=$RESULT ($LAST_PAGE_ERR)"; return; }
+  n=$(dn_id $u)
+  [ -n "$n" ] && pass "first: downstream user $u exists after the brokered sign-in" || { fail "first: no downstream user $u"; return; }
+  [ "$(id_groups)" = '["/tenants","/tenants/test"]' ] && [ "$(dn_groups $n)" = '["/tenants","/tenants/test"]' ] && pass "first: the groups arrive: the downstream token's claim and the membership are exactly [\"/tenants\",\"/tenants/test\"]" || fail "first: groups of $u: claim $(id_groups), membership $(dn_groups $n)"
+  [ "$(ucreds $DN $n)" = '[]' ] && pass "first: $u has NO password credential downstream" || fail "first: $u has downstream credentials: $(ucreds $DN $n)"
+}
 step "saml: control: a provider whose descriptor URL is ANOTHER realm's refuses the upstream's assertion"
 api GET /$DN/identity-provider/instances/upstream-saml | jq -e '.config.useMetadataDescriptorUrl == "true" and (.config.signingCertificate // "") == ""' >/dev/null \
   && pass "saml: the working provider pins no certificate: it reads the upstream descriptor (useMetadataDescriptorUrl true)" || fail "saml: the working provider pins a certificate or does not use the descriptor"
@@ -757,6 +884,7 @@ drive other-saml saml-none $WK/pw-saml-none
 [ -z "$(dn_id saml-none)" ] && pass "saml: control: it created no downstream user" || fail "saml: control: a downstream user saml-none exists after the wrong-descriptor attempt"
 proto_arm oidc upstream-oidc
 proto_arm saml upstream-saml
+if [ "$LEVELS" = true ]; then first_password; else echo "INFO  first: skipped (DOWNSTREAM_LEVELS is not true)"; fi
 
 echo; echo "SUMMARY fails=$FAILS keycloak=$KCVER kog=$KOGV downstream-chart=$REALMV"
 exit $FAILS

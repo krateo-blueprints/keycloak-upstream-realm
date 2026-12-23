@@ -19,9 +19,49 @@ spec:
   {{- end }}
   # An identity provider for other realms: nobody registers here, accounts are made by an administrator.
   registrationAllowed: false
+  {{- /* Rendered only when set: null leaves what the realm holds, so a values file that never mentions it renders as before. */}}
+  {{- if kindIs "bool" $r.resetPasswordAllowed }}
+  resetPasswordAllowed: {{ $r.resetPasswordAllowed }}
+  {{- end }}
   {{- with $r.attributes }}
   attributes:
     {{- range $k, $val := . }}
     {{ $k | quote }}: {{ $val | toString | quote }}
     {{- end }}
+  {{- end }}
+  {{- if $r.smtp.enabled }}
+  smtpServer:
+    host: {{ $r.smtp.host | quote }}
+    port: {{ $r.smtp.port | toString | quote }}
+    from: {{ $r.smtp.from | quote }}
+    {{- with $r.smtp.fromDisplayName }}
+    fromDisplayName: {{ . | quote }}
+    {{- end }}
+    {{- with $r.smtp.replyTo }}
+    replyTo: {{ . | quote }}
+    {{- end }}
+    auth: {{ $r.smtp.auth | toString | quote }}
+    starttls: {{ $r.smtp.starttls | toString | quote }}
+    ssl: {{ $r.smtp.ssl | toString | quote }}
+    {{- /* Keycloak keeps authType only when auth is on, so it is rendered only then. */}}
+    {{- if eq ($r.smtp.auth | toString) "true" }}
+    authType: {{ $r.smtp.authType | quote }}
+    {{- if eq $r.smtp.authType "token" }}
+    authTokenUrl: {{ $r.smtp.token.url | quote }}
+    authTokenClientId: {{ $r.smtp.token.clientId | quote }}
+    authTokenScope: {{ $r.smtp.token.scope | quote }}
+    {{- end }}
+    {{- end }}
+  {{- if eq ($r.smtp.auth | toString) "true" }}
+  # The SMTP credentials are read by the controller from this existing Secret and are never stored in the resource. Only the key the
+  # chosen authType needs is declared.
+  smtpCredentialsRef:
+    name: {{ $r.smtp.credentialsSecret.name | quote }}
+    userKey: {{ $r.smtp.credentialsSecret.userKey | quote }}
+    {{- if eq $r.smtp.authType "token" }}
+    clientSecretKey: {{ $r.smtp.credentialsSecret.clientSecretKey | quote }}
+    {{- else }}
+    passwordKey: {{ $r.smtp.credentialsSecret.passwordKey | quote }}
+    {{- end }}
+  {{- end }}
   {{- end }}

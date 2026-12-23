@@ -47,6 +47,27 @@ realm:
   # the downstream uses. Never a password or secret: a key that looks like one fails the render.
   attributes: {}
   #  frontendUrl: https://idp.example.invalid
+  resetPasswordAllowed: null
+  smtp:
+    enabled: false
+    host: ""
+    port: "587"
+    from: ""
+    fromDisplayName: ""
+    replyTo: ""
+    auth: "true"
+    starttls: "true"
+    ssl: "false"
+    authType: basic
+    token:
+      url: ""
+      clientId: ""
+      scope: ""
+    credentialsSecret:
+      name: keycloak-smtp
+      userKey: username
+      passwordKey: password
+      clientSecretKey: clientSecret
 
 # The upstream realm's groups (top level; their names are what the broker clients' group-membership mappers emit). A name must not
 # start with "/" (that is a path). Subgroups are not rendered by this chart.
