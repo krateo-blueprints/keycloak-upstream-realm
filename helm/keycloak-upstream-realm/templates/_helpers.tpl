@@ -132,6 +132,35 @@ downstream without its client and nothing would say so. */ -}}
 {{- $v := include "ur.values" . | fromYaml -}}
 {{- include "ur.refuseSecretKeys" (dict "path" "users" "value" $v.users) -}}
 {{- include "ur.refuseSecretKeys" (dict "path" "realm.attributes" "value" ($v.realm.attributes | default dict)) -}}
+{{- /* mail: nobody could receive a reset link without it, and a half-set mail block would only fail later in Keycloak */ -}}
+{{- $sm := $v.realm.smtp -}}
+{{- if $sm.enabled -}}
+{{- if or (not $sm.host) (not $sm.from) -}}
+{{- fail "realm.smtp.host and realm.smtp.from are required when realm.smtp.enabled" -}}
+{{- end -}}
+{{- if and (eq ($sm.auth | toString) "true") (not $sm.credentialsSecret.name) -}}
+{{- fail "realm.smtp.credentialsSecret.name is required when realm.smtp.auth is \"true\": it names the existing Secret, in the release namespace, that holds the SMTP credentials (or set realm.smtp.auth to \"false\")" -}}
+{{- end -}}
+{{- if and (eq ($sm.auth | toString) "true") (not $sm.credentialsSecret.userKey) -}}
+{{- fail "realm.smtp.credentialsSecret.userKey is required when realm.smtp.auth is \"true\"" -}}
+{{- end -}}
+{{- if eq $sm.authType "token" -}}
+{{- if or (not $sm.token.url) (not $sm.token.clientId) (not $sm.token.scope) -}}
+{{- fail "realm.smtp.token.url, .clientId and .scope are required when realm.smtp.authType is token (the scope is the provider's: there is no default)" -}}
+{{- end -}}
+{{- if ne ($sm.auth | toString) "true" -}}
+{{- fail "realm.smtp.authType token needs realm.smtp.auth \"true\"" -}}
+{{- end -}}
+{{- if not $sm.credentialsSecret.clientSecretKey -}}
+{{- fail "realm.smtp.credentialsSecret.clientSecretKey is required when realm.smtp.authType is token" -}}
+{{- end -}}
+{{- else if and (eq ($sm.auth | toString) "true") (not $sm.credentialsSecret.passwordKey) -}}
+{{- fail "realm.smtp.credentialsSecret.passwordKey is required when realm.smtp.authType is basic and realm.smtp.auth is \"true\"" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (kindIs "bool" $v.realm.resetPasswordAllowed) $v.realm.resetPasswordAllowed (not $sm.enabled) -}}
+{{- fail "realm.resetPasswordAllowed is true but realm.smtp.enabled is false: nobody would receive the reset link. Set realm.smtp (host, from, ...) and enabled: true, or leave resetPasswordAllowed unset" -}}
+{{- end -}}
 {{- $realmSlug := include "ur.slug" $v.realm.name -}}
 {{- if not $realmSlug -}}
 {{- fail (printf "realm.name %q renders no object name" $v.realm.name) -}}

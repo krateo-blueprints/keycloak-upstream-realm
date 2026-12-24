@@ -48,6 +48,40 @@ realm:
   # the downstream uses. Never a password or secret: a key that looks like one fails the render.
   attributes: {}
   #  frontendUrl: https://idp.example.invalid
+  # Whether the sign-in page offers "Forgot password?" and a user may set a new password by mail. null (default) renders nothing, so
+  # Keycloak keeps its own value; false and true are declarations. true needs smtp.enabled below: with no mail nobody would get the
+  # link, so the render fails. This is how a user declared in users[], who never has a credential here, sets the FIRST password: on the
+  # realm's own sign-in page, with one mail (see the README, "First password"). Same key and meaning as krateo-keycloak-realm.
+  resetPasswordAllowed: null
+  # Outgoing mail, the one the "Forgot password?" mail is sent through. Same keys, types and meaning as krateo-keycloak-realm's
+  # realm.smtp (without its externalSecret). Off by default: a realm without smtp sends nothing. Every user of a realm that sends
+  # mail needs a different email address.
+  smtp:
+    enabled: false
+    host: ""
+    port: "587"
+    from: ""
+    fromDisplayName: ""
+    replyTo: ""
+    auth: "true"
+    starttls: "true"
+    ssl: "false"
+    # basic: SMTP AUTH with a password. token: XOAUTH2 with an OAuth2 client-credentials token (Keycloak >= 26.2), for providers that
+    # disable password SMTP AUTH.
+    authType: basic
+    token:
+      # The provider's token endpoint, e.g. https://login.example.invalid/oauth2/v2.0/token
+      url: ""
+      clientId: ""
+      # The OAuth2 scope of the client-credentials token; the provider defines it, so there is no default.
+      scope: ""
+    # The SMTP credentials, as keys of ONE Secret that already exists in the release namespace: never chart values. userKey is the
+    # SMTP user in both modes; passwordKey is read by authType basic, clientSecretKey by token. Only used when auth is "true".
+    credentialsSecret:
+      name: keycloak-smtp
+      userKey: username
+      passwordKey: password
+      clientSecretKey: clientSecret
 
 # The upstream realm's groups (top level; their names are what the broker clients' group-membership mappers emit). A name must not
 # start with "/" (that is a path). Subgroups are not rendered by this chart.

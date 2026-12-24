@@ -11,6 +11,7 @@ It also requires the minimum named in Chart.yaml to be one of the releases check
 SELF-TEST: a rendered resource with a field the KOG does not declare must be flagged.
 Usage: hack/check-kog-fields.py   (from the repo root; needs helm with network access to ghcr.io, and pyyaml)
 """
+import json
 import re
 import subprocess
 import sys
@@ -36,6 +37,10 @@ minimum = re.sub(r"^[^0-9]*", "", chart["annotations"]["krateo.io/requires-keycl
 versions = [minimum] + [v for v in TESTED if v != minimum]
 oasgen_min = re.sub(r"^[^0-9]*", "", chart["annotations"]["krateo.io/requires-oasgen-provider"])
 docs = lib.render()
+# The mail fields of the realm are rendered only when set, so the gate also renders them (token login too: it uses the most fields).
+SMTP = {"enabled": True, "host": "smtp.example.invalid", "from": "idp@example.invalid", "fromDisplayName": "Example", "replyTo": "help@example.invalid",
+        "authType": "token", "token": {"url": "https://t.example.invalid/token", "clientId": "c", "scope": "s"}}
+docs += [d for d in lib.render(["--set-json", "realm.resetPasswordAllowed=true", "--set-json", "realm.smtp=" + json.dumps(SMTP)]) if d["kind"] == "KeycloakRealm"]
 
 
 def body_props(asset):
@@ -45,7 +50,14 @@ def body_props(asset):
     ref = post["requestBody"]["content"]["application/json"]["schema"]["$ref"].rsplit("/", 1)[1]
     props = set(schemas[ref]["properties"]) | {"realm", "configurationRef"}
     entry = set(schemas["ClientProtocolMapperEntry"]["properties"]) if "ClientProtocolMapperEntry" in schemas else set()
-    return props, entry
+    nested = {}
+    for key in ("smtpServer", "smtpCredentialsRef"):
+        node = (schemas[ref]["properties"] or {}).get(key)
+        if node and "$ref" in node:
+            node = schemas[node["$ref"].rsplit("/", 1)[1]]
+        if node and "properties" in node:
+            nested[key] = set(node["properties"])
+    return props, entry, nested
 
 
 def problems(docs, kogdir):
@@ -61,10 +73,14 @@ def problems(docs, kogdir):
     for d in docs:
         if d["kind"] not in ASSET:
             continue
-        props, entry = declared[d["kind"]]
+        props, entry, nested = declared[d["kind"]]
         for k in d["spec"]:
             if k not in props:
                 out.append(f"{d['kind']}/{d['metadata']['name']}: spec.{k} is not declared by the KOG and would be pruned")
+        for key, allowed in nested.items():
+            for k in d["spec"].get(key, {}):
+                if k not in allowed:
+                    out.append(f"{d['kind']}/{d['metadata']['name']}: spec.{key}.{k} is not declared by the KOG")
         for m in d["spec"].get("protocolMappers", []):
             for k in m:
                 if k not in entry:
@@ -90,6 +106,9 @@ with tempfile.TemporaryDirectory(prefix="kog-") as tmp:
         mut = [dict(d, spec=dict(d["spec"], notDeclaredByTheKog="x")) if d["kind"] == "KeycloakGroup" else d for d in docs]
         if not problems(mut, kogdir):
             err(f"self-test ({v}): an undeclared field was NOT flagged")
+        mut = [dict(d, spec=dict(d["spec"], smtpServer=dict(d["spec"]["smtpServer"], notDeclaredByTheKog="x"))) if d["kind"] == "KeycloakRealm" and "smtpServer" in d["spec"] else d for d in docs]
+        if not problems(mut, kogdir):
+            err(f"self-test ({v}): an undeclared smtpServer field was NOT flagged")
         for e in problems(docs, kogdir):
             err(f"keycloak-config-kog {v}: {e}")
 print(f"check-kog-fields: {len(versions)} KOG releases ({', '.join(versions)}), {len(errors)} errors")

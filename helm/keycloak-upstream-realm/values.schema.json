@@ -83,6 +83,135 @@
             "type": "string",
             "description": "An attribute value."
           }
+        },
+        "resetPasswordAllowed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the sign-in page offers \"Forgot password?\". null (default) renders nothing, so Keycloak keeps its own value. true needs realm.smtp.enabled (enforced at render)."
+        },
+        "smtp": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Outgoing mail of the realm, the one the reset-password mail is sent through. Same keys and meaning as krateo-keycloak-realm's realm.smtp. Off by default.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Render the realm's smtpServer. false (default): the realm keeps what Keycloak holds and sends nothing through this chart."
+            },
+            "host": {
+              "type": "string",
+              "description": "SMTP server host name. Required when enabled.",
+              "maxLength": 253
+            },
+            "port": {
+              "type": "string",
+              "description": "SMTP port, as a string.",
+              "pattern": "^[0-9]{1,5}$",
+              "maxLength": 5
+            },
+            "from": {
+              "type": "string",
+              "description": "Sender address. Required when enabled.",
+              "maxLength": 320
+            },
+            "fromDisplayName": {
+              "type": "string",
+              "description": "Sender display name.",
+              "maxLength": 256
+            },
+            "replyTo": {
+              "type": "string",
+              "description": "Reply-to address.",
+              "maxLength": 320
+            },
+            "auth": {
+              "type": "string",
+              "description": "\"true\": authenticate with the credentials Secret; \"false\": no authentication.",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "starttls": {
+              "type": "string",
+              "description": "\"true\": use STARTTLS.",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "ssl": {
+              "type": "string",
+              "description": "\"true\": use SSL/TLS from the start of the connection.",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "authType": {
+              "type": "string",
+              "description": "basic: SMTP AUTH with a password. token: XOAUTH2 with an OAuth2 client-credentials token (Keycloak >= 26.2).",
+              "enum": [
+                "basic",
+                "token"
+              ]
+            },
+            "token": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The OAuth2 client-credentials token of authType token.",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "The provider's token endpoint. Required when authType is token.",
+                  "maxLength": 2048
+                },
+                "clientId": {
+                  "type": "string",
+                  "description": "The OAuth2 client id (not secret). Required when authType is token.",
+                  "maxLength": 512
+                },
+                "scope": {
+                  "type": "string",
+                  "description": "The OAuth2 scope of the token; the provider defines it, there is no default. Required when authType is token.",
+                  "maxLength": 1024
+                }
+              }
+            },
+            "credentialsSecret": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The existing Secret, in the release namespace, that holds the SMTP credentials. Never chart values.",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The Secret's name. Required when auth is \"true\".",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "userKey": {
+                  "type": "string",
+                  "description": "Key of the SMTP user (both authTypes).",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "passwordKey": {
+                  "type": "string",
+                  "description": "Key of the SMTP password (authType basic).",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "clientSecretKey": {
+                  "type": "string",
+                  "description": "Key of the OAuth2 client secret (authType token).",
+                  "minLength": 1,
+                  "maxLength": 253
+                }
+              }
+            }
+          }
         }
       },
       "description": "The upstream realm."

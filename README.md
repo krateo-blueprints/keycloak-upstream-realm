@@ -187,12 +187,40 @@ file, no rendered object and no log.
 
 `users[]` renders `KeycloakUser` resources with username, email, first and last name, `enabled` and `groups`; **never a credential**.
 The render fails on any key whose name looks like a password or a secret value (`password`, `secret`, `credential`, `token`, ...)
-under `users` or `realm.attributes`, and the schema refuses unknown keys. An administrator sets each password in Keycloak (the
-admin console or the user's own set-password link). `enabled` is a create-only field of the KOG's `KeycloakUser`. Group
+under `users` or `realm.attributes`, and the schema refuses unknown keys. Each user sets the first password through the realm's own
+"Forgot password?" page (see [First password](#first-password)); an administrator can also set one in the admin console. `enabled` is a create-only field of the KOG's `KeycloakUser`. Group
 membership is not a field of the user: each (user, group) is one `KeycloakUserGroupMembership`, which waits until both exist (a group
 created after the user is joined once it appears), re-joins a membership removed by hand, and on delete removes only that membership.
 
 Groups are top-level only (this chart renders no subgroups); a user's `groups` are full paths of declared groups, `/team-a`.
+
+## First password
+
+A user declared in `users[]` never has a credential in this chart. The user sets the first password without anybody else seeing it or
+typing it, and without the admin console: the user opens the realm's own sign-in page, chooses "Forgot password?", enters the user
+name or the email address (either is enough), and receives one mail whose link leads to a page for a new password. Needs
+`realm.resetPasswordAllowed: true` and `realm.smtp` (a mail server the realm may send through), nothing else:
+
+```yaml
+realm:
+  resetPasswordAllowed: true
+  smtp:
+    enabled: true
+    host: smtp.example.invalid
+    port: "587"
+    from: idp@example.invalid
+    credentialsSecret:
+      name: idp-smtp           # an existing Secret in the release namespace with the keys username and password
+```
+
+- Every user of a realm needs a different email address: Keycloak finds the user by the address and refuses a duplicate. Addresses that differ after a plus sign (`person+a@example.invalid`, `person+b@example.invalid`) are different addresses to Keycloak: each user gets exactly their own mail and the accounts stay separate.
+- The link in the mail points at the realm's own host: `realm.attributes.frontendUrl` when set, otherwise the address Keycloak is
+  reached on. Set `frontendUrl` when the people who read the mail reach the realm under another name than the cluster's.
+- A user name that does not exist gets the same page and no mail, so the page does not tell whether a user exists.
+- The SMTP credentials are never values: `realm.smtp.credentialsSecret` names an existing Secret and its keys. With `auth: "false"`
+  (a relay that takes no credentials) no Secret is read.
+- The render fails when `resetPasswordAllowed` is `true` and `smtp.enabled` is not, when `smtp.enabled` lacks `host` or `from`, when
+  `authType: token` lacks `token.url`, `token.clientId` or `token.scope`, and when `auth` is `"true"` and the Secret has no name.
 
 ## SAML client
 
@@ -234,6 +262,27 @@ refused.
 | `realm.displayName` | `""` | Display name. |
 | `realm.enabled` | `true` | Whether the realm is enabled. |
 | `realm.attributes` | `{}` | Realm attributes (string to string), e.g. `frontendUrl`; never a secret. |
+| `realm.resetPasswordAllowed` | `null` | `null` renders nothing (Keycloak keeps its value); `true` offers "Forgot password?" on the sign-in page and needs `realm.smtp.enabled`; `false` turns it off. |
+| `realm.smtp` | | Outgoing mail; same keys and meaning as krateo-keycloak-realm's `realm.smtp`. |
+| `realm.smtp.enabled` | `false` | Render the realm's mail server. |
+| `realm.smtp.host` | `""` | SMTP host; required when enabled. |
+| `realm.smtp.port` | `"587"` | SMTP port, as a string. |
+| `realm.smtp.from` | `""` | Sender address; required when enabled. |
+| `realm.smtp.fromDisplayName` | `""` | Sender display name. |
+| `realm.smtp.replyTo` | `""` | Reply-to address. |
+| `realm.smtp.auth` | `"true"` | `"true"` authenticates with the credentials Secret, `"false"` does not. |
+| `realm.smtp.starttls` | `"true"` | `"true"` uses STARTTLS. |
+| `realm.smtp.ssl` | `"false"` | `"true"` uses SSL/TLS from the start. |
+| `realm.smtp.authType` | `basic` | `basic` (SMTP AUTH with a password) or `token` (XOAUTH2, Keycloak >= 26.2). |
+| `realm.smtp.token` | | The OAuth2 client-credentials token of `authType: token`. |
+| `realm.smtp.token.url` | `""` | The provider's token endpoint. |
+| `realm.smtp.token.clientId` | `""` | The OAuth2 client id. |
+| `realm.smtp.token.scope` | `""` | The OAuth2 scope; the provider defines it. |
+| `realm.smtp.credentialsSecret` | | The existing Secret that holds the SMTP credentials; never values. |
+| `realm.smtp.credentialsSecret.name` | `keycloak-smtp` | The Secret's name, in the release namespace. |
+| `realm.smtp.credentialsSecret.userKey` | `username` | Key of the SMTP user. |
+| `realm.smtp.credentialsSecret.passwordKey` | `password` | Key of the SMTP password (`basic`). |
+| `realm.smtp.credentialsSecret.clientSecretKey` | `clientSecret` | Key of the OAuth2 client secret (`token`). |
 | `groups` | `[]` | Top-level groups. |
 | `groups[].name` | | Required; must not start with `/`. |
 | `users` | `[]` | Users, never with a credential. |
@@ -277,7 +326,9 @@ A user group that is not a declared group, a duplicate username, group or downst
 valid Kubernetes name (more than 63 characters, never truncated), a downstream with no client, an endpoint that cannot be derived
 (`baseUrl` or `realm` missing and no explicit value), an existing Secret without a name, one generated Secret name for two clients,
 one client id for two clients, one alias for the `oidc` and `saml` blocks of a downstream, and any key that looks like a password
-or a secret value.
+or a secret value (the keys of `realm.smtp.credentialsSecret`, which name keys of a Secret, are not values and are accepted), a
+`realm.smtp` that is enabled without host or sender, a token mail login without its URL, client id or scope, an authenticated mail login
+without a Secret name, and `realm.resetPasswordAllowed: true` without `realm.smtp.enabled`.
 
 ## CI
 

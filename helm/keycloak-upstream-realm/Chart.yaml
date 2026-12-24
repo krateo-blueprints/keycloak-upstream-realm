@@ -29,5 +29,7 @@ annotations:
   # oasgen-provider >= 1.11.0 and, for this delegated kind, Snowplow >= 1.12.66 and authn wired into the KOG's rest-dynamic-controller
   # (see the KOG's docs/api.md). The ExternalSecret and Password generator of a generated client secret belong to External Secrets
   # Operator (external-secrets.io/v1 and generators.external-secrets.io/v1alpha1), which keycloak-config-kog needs anyway.
+  # The realm's optional mail server (smtpServer, smtpCredentialsRef) and resetPasswordAllowed are served by KeycloakRealm since 0.6.0,
+  # well below this minimum.
   krateo.io/requires-keycloak-config-kog: ">= 0.23.0"
   krateo.io/requires-oasgen-provider: ">= 1.11.0"

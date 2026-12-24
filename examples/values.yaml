@@ -2,6 +2,15 @@
 realm:
   name: idp
   displayName: Example identity provider
+  # Each user sets the first password on the realm's own sign-in page ("Forgot password?"), by one mail. Needs the mail server below.
+  resetPasswordAllowed: true
+  smtp:
+    enabled: true
+    host: smtp.example.invalid
+    port: "587"
+    from: idp@example.invalid
+    credentialsSecret:
+      name: idp-smtp   # an existing Secret in the release namespace with the keys username and password
 groups:
   - name: team-a
   - name: team-b
