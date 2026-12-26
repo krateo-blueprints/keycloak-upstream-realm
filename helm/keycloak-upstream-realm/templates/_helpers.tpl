@@ -41,11 +41,10 @@ leading and trailing "-" removed. */ -}}
 {{- end -}}
 
 {{- /* An object name must be a DNS-1123 label of at most 63 characters. Never truncated: a truncation could make two names
-equal, so a name that is too long fails the render, naming where it came from. Args: name, from. */ -}}
-{{- define "ur.validName" -}}
-{{- if or (gt (len .name) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .name)) -}}
-{{- fail (printf "%s renders the object name %q, which is not a valid Kubernetes name (a lowercase DNS label of 1 to 63 characters). Shorten it, or where the key exists set `name`" .from .name) -}}
-{{- end -}}
+equal, so a name that is too long fails the render. Renders "invalid" when the name is not valid and nothing otherwise; the caller
+fails with its own sentence, which names the key and the entry. Args: name. */ -}}
+{{- define "ur.invalidName" -}}
+{{- if or (gt (len .name) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .name)) -}}invalid{{- end -}}
 {{- end -}}
 
 {{- /* The object name of the membership of (user, group): a readable prefix (realm-user-group, folded, at most 54 characters), "-" and the
@@ -58,29 +57,24 @@ user "a" in group "b-c". Valid DNS-1123 label of at most 63 characters. Input: d
 {{- if $prefix -}}{{ $prefix }}-{{ $hash }}{{- else -}}{{ $hash }}{{- end -}}
 {{- end -}}
 
-{{- /* A key that looks like a password or a secret value, anywhere in a tree, fails the render, naming the path. The upstream
-realm's users carry no credential: an administrator sets passwords in Keycloak. Args: path, value. */ -}}
-{{- define "ur.refuseSecretKeys" -}}
-{{- $path := .path -}}
+{{- /* A key that looks like a password or a secret value, anywhere in a tree, fails the render. The upstream
+realm's users carry no credential: an administrator sets passwords in Keycloak. Renders something when there is such a key and nothing
+otherwise; the caller fails with its own sentence (the key is not named: it may itself be a secret). Args: value. */ -}}
+{{- define "ur.hasSecretKey" -}}
 {{- if kindIs "map" .value -}}
 {{- range $k, $x := .value -}}
-{{- if regexMatch "(?i)pass|pwd|secret|credential|token|api[-_.]?key|private[-_.]?key" (toString $k) -}}
-{{- fail (printf "%s.%s: a key that looks like a password or a secret value is refused. This chart never carries a credential: an administrator sets each user's password in Keycloak" $path $k) -}}
-{{- end -}}
-{{- include "ur.refuseSecretKeys" (dict "path" (printf "%s.%s" $path $k) "value" $x) -}}
+{{- if regexMatch "(?i)pass|pwd|secret|credential|token|api[-_.]?key|private[-_.]?key" (toString $k) -}}found{{- end -}}
+{{- include "ur.hasSecretKey" (dict "value" $x) -}}
 {{- end -}}
 {{- else if kindIs "slice" .value -}}
 {{- range $i, $x := .value -}}
-{{- include "ur.refuseSecretKeys" (dict "path" (printf "%s[%d]" $path $i) "value" $x) -}}
+{{- include "ur.hasSecretKey" (dict "value" $x) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 
-{{- /* <baseUrl>/realms/<realm>/broker/<alias>/endpoint, the downstream realm's broker endpoint. Args: d (the downstream), alias, key. */ -}}
+{{- /* <baseUrl>/realms/<realm>/broker/<alias>/endpoint, the downstream realm's broker endpoint. The caller checks that baseUrl and realm are set. Args: d (the downstream), alias. */ -}}
 {{- define "ur.brokerEndpoint" -}}
-{{- if or (not .d.baseUrl) (not .d.realm) -}}
-{{- fail (printf "downstreams[%s].%s is not given, and baseUrl and realm, which derive it, are not both set: set them, or set %s explicitly" .d.name .key .key) -}}
-{{- end -}}
 {{- printf "%s/realms/%s/broker/%s/endpoint" .d.baseUrl .d.realm .alias -}}
 {{- end -}}
 
@@ -92,7 +86,9 @@ nameIdFormat, groupsAttribute. */ -}}
 {{- $v := include "ur.values" . | fromYaml -}}
 {{- $realmSlug := include "ur.slug" $v.realm.name -}}
 {{- $out := list -}}
+{{- $di := 0 -}}
 {{- range $d := $v.downstreams -}}
+{{- $di = add1 $di -}}
 {{- $d = mergeOverwrite (dict "baseUrl" "" "realm" "") $d -}}
 {{- if and (hasKey $d "oidc") (ne (toString (get $d.oidc "enabled")) "false") -}}
 {{- $o := $d.oidc -}}
@@ -100,10 +96,15 @@ nameIdFormat, groupsAttribute. */ -}}
 {{- $sec := $o.secret | default dict -}}
 {{- $gen := true -}}{{- if hasKey $sec "generate" -}}{{- $gen = $sec.generate -}}{{- end -}}
 {{- if and (not $gen) (not $sec.name) -}}
-{{- fail (printf "downstreams[%s].oidc.secret.name is required when secret.generate is false: it names the existing Secret that holds the client secret" $d.name) -}}
+{{- fail (printf "downstreams, entry number %d: oidc.secret.name is required when secret.generate is false: it names the existing Secret that holds the client secret" $di) -}}
 {{- end -}}
 {{- $redirects := $o.redirectUris -}}
-{{- if not $redirects -}}{{- $redirects = list (include "ur.brokerEndpoint" (dict "d" $d "alias" $alias "key" "oidc.redirectUris")) -}}{{- end -}}
+{{- if not $redirects -}}
+{{- if or (not $d.baseUrl) (not $d.realm) -}}
+{{- fail (printf "downstreams, entry number %d: oidc.redirectUris is not given, and baseUrl and realm, which derive it, are not both set: set them, or set oidc.redirectUris explicitly" $di) -}}
+{{- end -}}
+{{- $redirects = list (include "ur.brokerEndpoint" (dict "d" $d "alias" $alias)) -}}
+{{- end -}}
 {{- $out = append $out (dict "protocol" "oidc" "obj" (printf "%s-%s-oidc" $realmSlug $d.name) "downstream" $d.name "alias" $alias
   "clientId" ($o.clientId | default $d.name) "redirectUris" $redirects
   "secretName" ($sec.name | default (printf "%s-oidc-broker" $d.name)) "secretKey" ($sec.key | default "clientSecret")
@@ -114,10 +115,15 @@ nameIdFormat, groupsAttribute. */ -}}
 {{- $s := $d.saml -}}
 {{- $alias := $s.alias | default (printf "%s-saml" (include "ur.slug" $v.realm.name)) -}}
 {{- if and (not $s.entityId) (or (not $d.baseUrl) (not $d.realm)) -}}
-{{- fail (printf "downstreams[%s].saml.entityId is not given, and baseUrl and realm, which derive it, are not both set: set them, or set saml.entityId explicitly" $d.name) -}}
+{{- fail (printf "downstreams, entry number %d: saml.entityId is not given, and baseUrl and realm, which derive it, are not both set: set them, or set saml.entityId explicitly" $di) -}}
 {{- end -}}
 {{- $acs := $s.acsUrl -}}
-{{- if not $acs -}}{{- $acs = include "ur.brokerEndpoint" (dict "d" $d "alias" $alias "key" "saml.acsUrl") -}}{{- end -}}
+{{- if not $acs -}}
+{{- if or (not $d.baseUrl) (not $d.realm) -}}
+{{- fail (printf "downstreams, entry number %d: saml.acsUrl is not given, and baseUrl and realm, which derive it, are not both set: set them, or set saml.acsUrl explicitly" $di) -}}
+{{- end -}}
+{{- $acs = include "ur.brokerEndpoint" (dict "d" $d "alias" $alias) -}}
+{{- end -}}
 {{- $out = append $out (dict "protocol" "saml" "obj" (printf "%s-%s-saml" $realmSlug $d.name) "downstream" $d.name "alias" $alias
   "clientId" ($s.entityId | default (printf "%s/realms/%s" $d.baseUrl $d.realm)) "redirectUris" (list $acs) "acsUrl" $acs
   "sloUrl" ($s.sloUrl | default "") "nameIdFormat" ($s.nameIdFormat | default "username") "groupsAttribute" ($s.groupsAttribute | default "groups")) -}}
@@ -130,8 +136,19 @@ nameIdFormat, groupsAttribute. */ -}}
 downstream without its client and nothing would say so. */ -}}
 {{- define "ur.check" -}}
 {{- $v := include "ur.values" . | fromYaml -}}
-{{- include "ur.refuseSecretKeys" (dict "path" "users" "value" $v.users) -}}
-{{- include "ur.refuseSecretKeys" (dict "path" "realm.attributes" "value" ($v.realm.attributes | default dict)) -}}
+{{- $us := 0 -}}
+{{- range $v.users -}}
+{{- $us = add1 $us -}}
+{{- if include "ur.hasSecretKey" (dict "value" .) -}}
+{{- fail (printf "users, entry number %d: a key that looks like a password or a secret value is refused (its name is left out, it may be a secret). This chart never carries a credential: an administrator sets each user's password in Keycloak" $us) -}}
+{{- end -}}
+{{- end -}}
+{{- if include "ur.hasSecretKey" (dict "value" $v.users) -}}
+{{- fail "users: a key that looks like a password or a secret value is refused (its name is left out, it may be a secret). This chart never carries a credential: an administrator sets each user's password in Keycloak" -}}
+{{- end -}}
+{{- if include "ur.hasSecretKey" (dict "value" ($v.realm.attributes | default dict)) -}}
+{{- fail "realm.attributes: a key that looks like a password or a secret value is refused (its name is left out, it may be a secret). This chart never carries a credential: an administrator sets each user's password in Keycloak" -}}
+{{- end -}}
 {{- /* mail: nobody could receive a reset link without it, and a half-set mail block would only fail later in Keycloak */ -}}
 {{- $sm := $v.realm.smtp -}}
 {{- if $sm.enabled -}}
@@ -163,93 +180,123 @@ downstream without its client and nothing would say so. */ -}}
 {{- end -}}
 {{- $realmSlug := include "ur.slug" $v.realm.name -}}
 {{- if not $realmSlug -}}
-{{- fail (printf "realm.name %q renders no object name" $v.realm.name) -}}
+{{- fail "realm.name renders no object name" -}}
 {{- end -}}
-{{- include "ur.validName" (dict "name" $realmSlug "from" "realm.name") -}}
+{{- if include "ur.invalidName" (dict "name" $realmSlug) -}}
+{{- fail "realm.name renders an object name that is not a valid Kubernetes name (a lowercase DNS label of 1 to 63 characters). Shorten it" -}}
+{{- end -}}
 {{- /* groups */ -}}
 {{- $declared := dict -}}
 {{- $objs := dict -}}
+{{- $gi := 0 -}}
 {{- range $v.groups -}}
+{{- $gi = add1 $gi -}}
 {{- if hasKey $declared .name -}}
-{{- fail (printf "groups: %q is declared twice" .name) -}}
+{{- fail (printf "groups, entry number %d: the name is declared twice" $gi) -}}
 {{- end -}}
 {{- $_ := set $declared .name true -}}
 {{- $o := printf "%s-%s" $realmSlug (include "ur.slug" .name) -}}
-{{- include "ur.validName" (dict "name" $o "from" (printf "groups[%s]" .name)) -}}
+{{- if include "ur.invalidName" (dict "name" $o) -}}
+{{- fail (printf "groups, entry number %d: the name renders an object name that is not a valid Kubernetes name (a lowercase DNS label of 1 to 63 characters). Shorten it" $gi) -}}
+{{- end -}}
 {{- if hasKey $objs $o -}}
-{{- fail (printf "groups: %q renders the object name %q, which another group already renders" .name $o) -}}
+{{- fail (printf "groups, entry number %d: the name renders an object name that another group already renders" $gi) -}}
 {{- end -}}
 {{- $_ := set $objs $o true -}}
 {{- end -}}
 {{- /* users */ -}}
 {{- $names := dict -}}
 {{- $uobjs := dict -}}
+{{- $ui := 0 -}}
 {{- range $v.users -}}
+{{- $ui = add1 $ui -}}
 {{- $k := lower .username -}}
 {{- if hasKey $names $k -}}
-{{- fail (printf "users: username %q is declared twice (Keycloak usernames are case-insensitive)" .username) -}}
+{{- fail (printf "users, entry number %d: the username is declared twice (Keycloak usernames are case-insensitive)" $ui) -}}
 {{- end -}}
 {{- $_ := set $names $k true -}}
 {{- $o := .name | default (printf "%s-%s" $realmSlug (include "ur.slug" .username)) -}}
-{{- include "ur.validName" (dict "name" $o "from" (printf "users[%s]" .username)) -}}
+{{- if include "ur.invalidName" (dict "name" $o) -}}
+{{- fail (printf "users, entry number %d: the username renders an object name that is not a valid Kubernetes name (a lowercase DNS label of 1 to 63 characters). Shorten it, or set `name`" $ui) -}}
+{{- end -}}
 {{- if hasKey $uobjs $o -}}
-{{- fail (printf "users: two entries render the same object name %q (set a distinct `name`)" $o) -}}
+{{- fail (printf "users, entry number %d: it renders the same object name as an earlier entry (set a distinct `name`)" $ui) -}}
 {{- end -}}
 {{- $_ := set $uobjs $o true -}}
 {{- $u := . -}}
 {{- $seenG := dict -}}
+{{- $gj := 0 -}}
 {{- range .groups -}}
+{{- $gj = add1 $gj -}}
 {{- if hasKey $seenG . -}}
-{{- fail (printf "users[%s].groups: %q is listed twice" $u.username .) -}}
+{{- fail (printf "users, entry number %d: groups, entry number %d is listed twice" $ui $gj) -}}
 {{- end -}}
 {{- $_ := set $seenG . true -}}
 {{- if not (hasKey $declared (trimPrefix "/" .)) -}}
-{{- fail (printf "users[%s].groups: %q is not a group declared in groups[] (declared: %s). A membership of an undeclared group is never applied" $u.username . (keys $declared | sortAlpha | join ", ")) -}}
+{{- fail (printf "users, entry number %d: groups, entry number %d is not a group declared in groups[]. A membership of an undeclared group is never applied" $ui $gj) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- /* downstreams and their clients */ -}}
 {{- $dnames := dict -}}
+{{- $di := 0 -}}
 {{- range $v.downstreams -}}
+{{- $di = add1 $di -}}
 {{- if hasKey $dnames .name -}}
-{{- fail (printf "downstreams: %q is declared twice" .name) -}}
+{{- fail (printf "downstreams, entry number %d: the name is declared twice" $di) -}}
 {{- end -}}
 {{- $_ := set $dnames .name true -}}
 {{- end -}}
 {{- $clients := include "ur.clients" . | fromJsonArray -}}
+{{- $dj := 0 -}}
 {{- range $d := $v.downstreams -}}
+{{- $dj = add1 $dj -}}
 {{- $n := 0 -}}
 {{- range $clients -}}{{- if eq .downstream $d.name -}}{{- $n = add $n 1 -}}{{- end -}}{{- end -}}
 {{- if eq $n 0 -}}
-{{- fail (printf "downstreams[%s] renders no client: give it an oidc and/or a saml block (and none disabled)" $d.name) -}}
+{{- fail (printf "downstreams, entry number %d: it renders no client: give it an oidc and/or a saml block (and none disabled)" $dj) -}}
 {{- end -}}
 {{- end -}}
 {{- $ids := dict -}}
 {{- $cobjs := dict -}}
 {{- $secrets := dict -}}
+{{- $dk := 0 -}}
+{{- range $d := $v.downstreams -}}
+{{- $dk = add1 $dk -}}
 {{- range $clients -}}
-{{- include "ur.validName" (dict "name" (printf "%s-secret" .obj) "from" (printf "downstreams[%s].%s" .downstream .protocol)) -}}
+{{- if eq .downstream $d.name -}}
+{{- if include "ur.invalidName" (dict "name" (printf "%s-secret" .obj)) -}}
+{{- fail (printf "downstreams, entry number %d, %s: it renders an object name that is not a valid Kubernetes name (a lowercase DNS label of 1 to 63 characters). Shorten the downstream name" $dk (ternary "oidc" "saml" (eq .protocol "oidc"))) -}}
+{{- end -}}
 {{- if hasKey $ids .clientId -}}
-{{- fail (printf "downstreams[%s].%s: clientId %q is already used by another client of this realm (client ids are unique per realm)" .downstream .protocol .clientId) -}}
+{{- fail (printf "downstreams, entry number %d, %s: its clientId is already used by another client of this realm (client ids are unique per realm)" $dk (ternary "oidc" "saml" (eq .protocol "oidc"))) -}}
 {{- end -}}
 {{- $_ := set $ids .clientId true -}}
 {{- if hasKey $cobjs .obj -}}
-{{- fail (printf "downstreams[%s].%s renders the object name %q, which another client already renders" .downstream .protocol .obj) -}}
+{{- fail (printf "downstreams, entry number %d, %s: it renders an object name that another client already renders" $dk (ternary "oidc" "saml" (eq .protocol "oidc"))) -}}
 {{- end -}}
 {{- $_ := set $cobjs .obj true -}}
 {{- if and (eq .protocol "oidc") .generate -}}
 {{- if hasKey $secrets .secretName -}}
-{{- fail (printf "downstreams[%s].oidc.secret.name %q is generated for two clients: two ExternalSecrets would write one Secret. Give each its own name, or set generate: false on one" .downstream .secretName) -}}
+{{- fail (printf "downstreams, entry number %d, oidc: its oidc.secret.name is generated for two clients: two ExternalSecrets would write one Secret. Give each its own name, or set generate: false on one" $dk) -}}
 {{- end -}}
 {{- $_ := set $secrets .secretName true -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $aliases := dict -}}
+{{- $da := 0 -}}
+{{- range $d := $v.downstreams -}}
+{{- $da = add1 $da -}}
 {{- range $clients -}}
+{{- if eq .downstream $d.name -}}
 {{- $k := printf "%s/%s" .downstream .alias -}}
 {{- if hasKey $aliases $k -}}
-{{- fail (printf "downstreams[%s]: the oidc and saml blocks use the same alias %q: a downstream realm has one identity provider per alias, so the two would collide on one broker endpoint. Give them different aliases" .downstream .alias) -}}
+{{- fail (printf "downstreams, entry number %d, saml: its oidc and saml blocks use the same alias: a downstream realm has one identity provider per alias, so the two would collide on one broker endpoint. Give them different aliases" $da) -}}
 {{- end -}}
 {{- $_ := set $aliases $k true -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
