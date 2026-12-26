@@ -40,6 +40,8 @@ jobs:
           python3 hack/check-values.py
           # kinds, valid and unique names, every reference resolvable, no credential, protocol attributes, refusals with controls
           python3 hack/check-render.py
+          # the ordinary refusals that check-render does not provoke: each names its key and entry number
+          python3 hack/check-refusals.py
           # Configurations are kept, deletion policy follows values, create=false renders none
           python3 hack/check-policy.py
           # every rendered field is declared by the minimum and the tested keycloak-config-kog (its CRD would prune the rest)
