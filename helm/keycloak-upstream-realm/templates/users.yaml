@@ -4,10 +4,10 @@
      sets each password in Keycloak. enabled is a create-only field of the KOG's KeycloakUser; group membership is rendered as KeycloakUserGroupMembership. */}}
 {{- range $v.users }}
 ---
-apiVersion: {{ $v.resourceGroup }}/v1
+apiVersion: {{ printf "%s/v1" $v.resourceGroup | quote }}
 kind: KeycloakUser
 metadata:
-  name: {{ .name | default (printf "%s-%s" (include "ur.slug" $v.realm.name) (include "ur.slug" .username)) }}
+  name: {{ .name | default (printf "%s-%s" (include "ur.slug" $v.realm.name) (include "ur.slug" .username)) | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
@@ -36,10 +36,10 @@ spec:
      and the group, joins once they exist, re-joins when removed by hand, and on delete removes only that membership. */}}
 {{- range .groups }}
 ---
-apiVersion: {{ $v.resourceGroup }}/v1
+apiVersion: {{ printf "%s/v1" $v.resourceGroup | quote }}
 kind: KeycloakUserGroupMembership
 metadata:
-  name: {{ include "ur.membershipName" (dict "realm" $v.realm.name "username" $user.username "group" .) }}
+  name: {{ include "ur.membershipName" (dict "realm" $v.realm.name "username" $user.username "group" .) | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}

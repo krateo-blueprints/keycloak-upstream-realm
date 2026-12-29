@@ -60,11 +60,20 @@ jobs:
 
       - name: Install Helm
         uses: azure/setup-helm@v5
+        with:
+          version: v4.3.3 # fixed: without a version the action looks up the newest and falls back to an old one when the lookup fails
 
       - name: Stamp the CHART_VERSION placeholder for CI
         run: |
           find . -type f -name Chart.yaml -not -path '*/charts/*' -not -path './.git/*' \
             -exec sed -i "s/CHART_VERSION/0.0.0-ci/g" {} +
+
+      # Gating. Text fields: a value stays inside its field, or the schema refuses it (tests/text_fields_test.yaml).
+      - name: Install helm-unittest
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1 --verify=false
+
+      - name: Chart unit tests (helm unittest)
+        run: helm unittest helm/keycloak-upstream-realm
 
       - name: helm lint + template (gating)
         run: |

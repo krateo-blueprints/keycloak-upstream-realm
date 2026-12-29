@@ -9,10 +9,10 @@
 ---
 # How the KOG's {{ trimSuffix "Configuration" $kind }} controller authenticates: the bearer token that
 # keycloak-config-kog keeps fresh in a Secret.
-apiVersion: {{ $v.resourceGroup }}/v1alpha1
+apiVersion: {{ printf "%s/v1alpha1" $v.resourceGroup | quote }}
 kind: {{ $kind }}
 metadata:
-  name: {{ $v.configuration.name }}
+  name: {{ $v.configuration.name | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
@@ -25,9 +25,9 @@ spec:
   authentication:
     bearer:
       tokenRef:
-        name: {{ $v.configuration.tokenSecret.name }}
+        name: {{ $v.configuration.tokenSecret.name | quote }}
         namespace: {{ $.Release.Namespace }}
-        key: {{ $v.configuration.tokenSecret.key }}
+        key: {{ $v.configuration.tokenSecret.key | quote }}
   {{- if eq $kind "KeycloakUserConfiguration" }}
   # The KOG's user findby asks Keycloak for ONE user (?username=<spec.username>&exact=true) instead of reading its
   # default first page of 100 users. A KOG configurationField, so it lives here and not on the CR. Needs KOG >= 0.11.0.

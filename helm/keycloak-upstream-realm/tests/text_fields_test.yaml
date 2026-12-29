@@ -1,0 +1,56 @@
+suite: text fields are checked and quoted
+release:
+  name: idp
+  namespace: krateo-system
+tests:
+  - it: the schema checks names, the key and the API group
+    template: templates/configurations.yaml
+    set:
+      resourceGroup: &text "x\"\n---\ny: 'z'"
+      configuration.name: *text
+      configuration.tokenSecret.name: *text
+      configuration.tokenSecret.key: *text
+    asserts:
+      - failedTemplate:
+          errorPattern: "/resourceGroup'"
+      - failedTemplate:
+          errorPattern: "/configuration/name'"
+      - failedTemplate:
+          errorPattern: "/configuration/tokenSecret/name'"
+      - failedTemplate:
+          errorPattern: "/configuration/tokenSecret/key'"
+
+  - it: names with dots are accepted
+    template: templates/configurations.yaml
+    documentIndex: 0
+    set:
+      resourceGroup: keycloak.example.com
+      configuration.name: admin.config
+      configuration.tokenSecret.name: admin.token
+      configuration.tokenSecret.key: access_token
+    asserts:
+      - equal:
+          path: apiVersion
+          value: keycloak.example.com/v1alpha1
+      - equal:
+          path: metadata.name
+          value: admin.config
+      - equal:
+          path: spec.authentication.bearer.tokenRef
+          value:
+            name: admin.token
+            namespace: krateo-system
+            key: access_token
+
+  - it: a name of digits stays text
+    template: templates/realm.yaml
+    set:
+      realm.name: "123"
+      configuration.name: "456"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: "123"
+      - equal:
+          path: spec.configurationRef.name
+          value: "456"
