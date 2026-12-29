@@ -1,10 +1,10 @@
 {{- $v := include "ur.values" . | fromYaml }}
 {{- include "ur.check" . }}
 {{- $r := $v.realm }}
-apiVersion: {{ $v.resourceGroup }}/v1
+apiVersion: {{ printf "%s/v1" $v.resourceGroup | quote }}
 kind: KeycloakRealm
 metadata:
-  name: {{ include "ur.slug" $r.name }}
+  name: {{ include "ur.slug" $r.name | quote }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "ur.labels" . | nindent 4 }}

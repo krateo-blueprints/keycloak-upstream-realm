@@ -3,10 +3,10 @@
 {{- $fullPath := ternary "true" "false" (eq (toString $v.groupsFullPath) "true") }}
 {{- range $c := include "ur.clients" . | fromJsonArray }}
 ---
-apiVersion: {{ $v.resourceGroup }}/v1
+apiVersion: {{ printf "%s/v1" $v.resourceGroup | quote }}
 kind: KeycloakClient
 metadata:
-  name: {{ $c.obj }}
+  name: {{ $c.obj | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
@@ -105,14 +105,14 @@ spec:
   {{- end }}
 {{- if and (eq $c.protocol "oidc") $c.generate }}
 ---
-# The client secret, generated once by External Secrets Operator into {{ $c.secretName }}. The KOG reads it into the client
+# The client secret, generated once by External Secrets Operator into {{ $c.secretName | quote }}. The KOG reads it into the client
 # (clientSecretRef); the downstream realm's identity provider reads the same Secret (its clientSecretRef). Nobody sees it.
 # refreshInterval "0" never regenerates it, and `keep` lets it survive an uninstall: a regenerated value is not re-pushed to
 # Keycloak while the client's spec is unchanged, so it would silently diverge from the one the downstream holds.
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: Password
 metadata:
-  name: {{ $c.obj }}-secret
+  name: {{ printf "%s-secret" $c.obj | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
@@ -128,7 +128,7 @@ spec:
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: {{ $c.obj }}-secret
+  name: {{ printf "%s-secret" $c.obj | quote }}
   namespace: {{ $.Release.Namespace }}
   labels:
     {{- include "ur.labels" $ | nindent 4 }}
@@ -141,12 +141,12 @@ spec:
     creationPolicy: Owner
     template:
       data:
-        {{ $c.secretKey }}: {{ "{{ .password }}" | quote }}
+        {{ $c.secretKey | quote }}: {{ "{{ .password }}" | quote }}
   dataFrom:
     - sourceRef:
         generatorRef:
           apiVersion: generators.external-secrets.io/v1alpha1
           kind: Password
-          name: {{ $c.obj }}-secret
+          name: {{ printf "%s-secret" $c.obj | quote }}
 {{- end }}
 {{- end }}

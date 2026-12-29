@@ -10,6 +10,8 @@
     },
     "resourceGroup": {
       "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
       "description": "API group the KOG generates its kinds in.",
       "minLength": 1
     },
@@ -35,6 +37,8 @@
         },
         "name": {
           "type": "string",
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
           "description": "Name of the <Kind>Configuration of each kind this chart renders.",
           "minLength": 1
         },
@@ -44,11 +48,15 @@
           "properties": {
             "name": {
               "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
               "description": "Secret holding the KOG's bearer token.",
               "minLength": 1
             },
             "key": {
               "type": "string",
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]+$",
               "description": "Key of the token in that Secret.",
               "minLength": 1
             }

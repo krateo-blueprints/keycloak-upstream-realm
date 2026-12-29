@@ -18,7 +18,7 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 
 {{- define "ur.deletionPolicy" -}}
 {{- $v := include "ur.values" . | fromYaml -}}
-krateo.io/deletion-policy: {{ $v.deletionPolicy }}
+krateo.io/deletion-policy: {{ $v.deletionPolicy | quote }}
 {{- end -}}
 
 {{- /* A membership GRANTS access (the downstream mappers turn it into group membership), so removing it from values must revoke it
@@ -30,7 +30,7 @@ krateo.io/deletion-policy: delete
 {{- define "ur.configurationRef" -}}
 {{- $v := include "ur.values" . | fromYaml -}}
 configurationRef:
-  name: {{ $v.configuration.name }}
+  name: {{ $v.configuration.name | quote }}
   namespace: {{ .Release.Namespace }}
 {{- end -}}
 
